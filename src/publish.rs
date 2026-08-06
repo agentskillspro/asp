@@ -1,0 +1,244 @@
+//! `buy`, `verify`, `publish` — the commerce and publisher side.
+
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
+
+use crate::api::{ApiError, Client};
+use crate::install;
+
+/// Buy a skill, then install it.
+pub async fn buy(slug: &str, crypto: bool, no_install: bool) -> Result<i32> {
+    let client = Client::from_config()?;
+    if !client.is_authenticated() {
+        bail!("buying needs an account — run `claudeskillspro login` first");
+    }
+
+    let skill = client.skill(slug).await?;
+    if skill.price_cents == 0 {
+        println!("`{slug}` is free — no purchase needed.");
+        return if no_install {
+            Ok(0)
+        } else {
+            install::install(slug, None, false).await
+        };
+    }
+
+    let res = match client.purchase(slug, crypto).await {
+        Ok(r) => r,
+        Err(ApiError::Unauthorized) => bail!("not signed in — run `claudeskillspro login`"),
+        Err(e) => return Err(e.into()),
+    };
+
+    if let Some(url) = res["url"].as_str().or_else(|| res["checkout_url"].as_str()) {
+        println!("Complete the purchase here:");
+        println!();
+        println!("    {url}");
+        println!();
+    }
+    if let Some(d) = res.get("discount").filter(|d| !d.is_null()) {
+        println!("Crypto discount applied: {d}");
+    }
+
+    // The mock providers settle immediately, so an entitlement usually exists by
+    // now. Against real Stripe it will not, and the install below will report
+    // 402 — which is the honest outcome, not a bug.
+    if no_install {
+        return Ok(0);
+    }
+    println!("Installing…");
+    install::install(slug, None, false).await
+}
+
+/// Check a skill directory looks publishable.
+///
+/// Local, structural checks only. `pruf` is the real linter — "does this skill
+/// actually fire?" — and this deliberately does not pretend to replace it; it
+/// catches the things that would make a publish fail outright.
+///
+/// Returns whether the skill passed.
+pub fn verify(path: &Path, json: bool) -> Result<bool> {
+    let mut problems: Vec<String> = Vec::new();
+
+    let skill_md = path.join("SKILL.md");
+    if !skill_md.is_file() {
+        problems.push(format!("no SKILL.md in {}", path.display()));
+    } else {
+        let body = std::fs::read_to_string(&skill_md)
+            .with_context(|| format!("read {}", skill_md.display()))?;
+        let fm = frontmatter(&body);
+        match fm {
+            None => problems.push(
+                "SKILL.md has no YAML frontmatter — it must start with a `---` block".into(),
+            ),
+            Some(fm) => {
+                // These two are what Claude Code matches on to decide whether a
+                // skill applies. A skill missing either will never fire, which is
+                // the single most common reason a published skill does nothing.
+                for key in ["name", "description"] {
+                    if !fm.lines().any(|l| l.trim_start().starts_with(&format!("{key}:"))) {
+                        problems.push(format!("frontmatter is missing `{key}:`"));
+                    }
+                }
+                if let Some(desc) = fm
+                    .lines()
+                    .find(|l| l.trim_start().starts_with("description:"))
+                {
+                    let text = desc.split_once(':').map(|x| x.1.trim()).unwrap_or("");
+                    if text.len() < 20 {
+                        problems.push(
+                            "`description:` is very short. It is what the model matches on to \
+                             decide whether the skill applies, so vague descriptions do not fire."
+                                .into(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let ok = problems.is_empty();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "path": path,
+                "ok": ok,
+                "problems": problems,
+            }))?
+        );
+        return Ok(ok);
+    }
+
+    if ok {
+        println!("{}: looks publishable.", path.display());
+        println!("Run `pruf check {}` for a full quality report.", path.display());
+    } else {
+        println!("{}: {} problem(s)", path.display(), problems.len());
+        for p in &problems {
+            println!("  - {p}");
+        }
+    }
+    Ok(ok)
+}
+
+/// Publish a skill to the marketplace.
+pub async fn publish(path: &Path, price_cents: i64, private: bool) -> Result<()> {
+    let client = Client::from_config()?;
+    if !client.is_authenticated() {
+        bail!("publishing needs an account — run `claudeskillspro login` first");
+    }
+
+    // Verify before uploading. Publishing something that cannot fire wastes the
+    // publisher's time and pollutes the catalogue.
+    if !verify(path, false)? {
+        bail!("refusing to publish: fix the problems above first");
+    }
+
+    let body = std::fs::read_to_string(path.join("SKILL.md"))?;
+    let fm = frontmatter(&body).unwrap_or_default();
+    let name = field(&fm, "name").unwrap_or_else(|| "untitled".into());
+    let description = field(&fm, "description").unwrap_or_default();
+    let slug = slugify(&name);
+
+    let res = client
+        .publish(serde_json::json!({
+            "slug": slug,
+            "name": name,
+            "description": description,
+            "price_cents": price_cents,
+            "private": private,
+        }))
+        .await?;
+
+    println!("Published `{slug}`.");
+    if let Some(id) = res["listing_id"].as_str() {
+        println!("listing: {id}");
+    }
+    Ok(())
+}
+
+/// The YAML frontmatter block, if there is one.
+fn frontmatter(body: &str) -> Option<String> {
+    let rest = body.strip_prefix("---")?;
+    let end = rest.find("\n---")?;
+    Some(rest[..end].to_string())
+}
+
+fn field(fm: &str, key: &str) -> Option<String> {
+    fm.lines()
+        .find(|l| l.trim_start().starts_with(&format!("{key}:")))?
+        .split_once(':')
+        .map(|(_, v)| v.trim().trim_matches('"').trim_matches('\'').to_string())
+}
+
+fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = true; // leading dashes are never wanted
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frontmatter_is_extracted_or_absent() {
+        assert_eq!(
+            frontmatter("---\nname: X\n---\nbody").as_deref(),
+            Some("\nname: X")
+        );
+        assert!(frontmatter("no frontmatter here").is_none());
+        // An unterminated block is not frontmatter, and must not be treated as
+        // if the whole file were metadata.
+        assert!(frontmatter("---\nname: X\nbody with no close").is_none());
+    }
+
+    #[test]
+    fn fields_are_read_and_unquoted() {
+        let fm = "name: \"Contract Review\"\ndescription: 'Flags risk'";
+        assert_eq!(field(fm, "name").as_deref(), Some("Contract Review"));
+        assert_eq!(field(fm, "description").as_deref(), Some("Flags risk"));
+        assert_eq!(field(fm, "missing"), None);
+    }
+
+    #[test]
+    fn slugs_are_url_safe_and_have_no_stray_dashes() {
+        assert_eq!(slugify("Contract Review"), "contract-review");
+        assert_eq!(slugify("  UK Mortgage  Adviser! "), "uk-mortgage-adviser");
+        assert_eq!(slugify("SOAP (clinical) note"), "soap-clinical-note");
+    }
+
+    #[test]
+    fn verify_rejects_a_directory_with_no_skill_md() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!verify(tmp.path(), true).unwrap());
+    }
+
+    #[test]
+    fn verify_rejects_frontmatter_missing_a_description() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("SKILL.md"), "---\nname: X\n---\nbody").unwrap();
+        assert!(!verify(tmp.path(), true).unwrap());
+    }
+
+    #[test]
+    fn verify_accepts_a_well_formed_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("SKILL.md"),
+            "---\nname: Contract Review\ndescription: Flags risky clauses and missing terms in contracts\n---\nbody",
+        )
+        .unwrap();
+        assert!(verify(tmp.path(), true).unwrap());
+    }
+}

@@ -1,0 +1,110 @@
+//! Stored credentials.
+//!
+//! One file, `~/.config/claudeskillspro/config.toml`, holding the machine key the
+//! device-login flow granted. Written `0600`: it is a bearer credential, and a
+//! world-readable token in a home directory on a shared build box is a real way
+//! to lose an account.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// The production API. Overridable with `CSP_API_URL` for local development
+/// against a laptop API.
+pub const DEFAULT_API_URL: &str = "https://api.claudeskillspro.com";
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Config {
+    /// The `cspk_` machine key, when signed in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// The workspace the token acts in. Cached only so `whoami` can say
+    /// something useful while offline; the API is always the authority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+}
+
+pub fn path() -> Result<PathBuf> {
+    let base = dirs::config_dir()
+        .context("cannot find a config directory to store credentials in")?;
+    Ok(base.join("claudeskillspro").join("config.toml"))
+}
+
+pub fn load() -> Result<Config> {
+    let p = path()?;
+    // Not being signed in is an ordinary state, not an error: `search` and
+    // installing free skills work fine without an account.
+    if !p.exists() {
+        return Ok(Config::default());
+    }
+    let raw = std::fs::read_to_string(&p).with_context(|| format!("read {}", p.display()))?;
+    toml::from_str(&raw).with_context(|| format!("parse {}", p.display()))
+}
+
+pub fn save(cfg: &Config) -> Result<()> {
+    let p = path()?;
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    }
+    let body = toml::to_string_pretty(cfg).context("serialise config")?;
+
+    // Create with 0600 from the start rather than writing then chmod-ing: the
+    // latter leaves a window where the token is world-readable.
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&p)
+            .with_context(|| format!("write {}", p.display()))?;
+        f.write_all(body.as_bytes())?;
+    }
+    #[cfg(not(unix))]
+    std::fs::write(&p, body).with_context(|| format!("write {}", p.display()))?;
+
+    Ok(())
+}
+
+/// Forget the stored credential. Idempotent — signing out twice is not an error.
+pub fn clear() -> Result<()> {
+    let p = path()?;
+    if p.exists() {
+        std::fs::remove_file(&p).with_context(|| format!("remove {}", p.display()))?;
+    }
+    Ok(())
+}
+
+/// The API base URL, honouring `CSP_API_URL`.
+pub fn api_url() -> String {
+    std::env::var("CSP_API_URL")
+        .unwrap_or_else(|_| DEFAULT_API_URL.to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_config_with_no_token_round_trips_without_null_keys() {
+        let toml = toml::to_string_pretty(&Config::default()).unwrap();
+        assert!(!toml.contains("token"), "absent fields must be omitted, not null");
+        let back: Config = toml::from_str(&toml).unwrap();
+        assert!(back.token.is_none());
+    }
+
+    #[test]
+    fn api_url_strips_a_trailing_slash() {
+        // Otherwise every request path ends up with a double slash, which some
+        // proxies normalise and some 404.
+        std::env::set_var("CSP_API_URL", "http://localhost:8080/");
+        assert_eq!(api_url(), "http://localhost:8080");
+        std::env::remove_var("CSP_API_URL");
+    }
+}
