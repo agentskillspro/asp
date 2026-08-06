@@ -88,7 +88,10 @@ mod tests {
     #[test]
     fn a_directory_without_a_receipt_is_not_ours() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(!is_ours(tmp.path()), "an empty directory must not look like ours");
+        assert!(
+            !is_ours(tmp.path()),
+            "an empty directory must not look like ours"
+        );
 
         std::fs::write(tmp.path().join(RECEIPT), "{}").unwrap();
         assert!(is_ours(tmp.path()));

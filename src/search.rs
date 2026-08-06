@@ -33,19 +33,21 @@ pub async fn search(
 
     // Width the slug column to the longest slug, so the columns line up without
     // truncating names people need to copy.
-    let w = hits.iter().map(|s| s.slug.len()).max().unwrap_or(20).min(40);
+    let w = hits
+        .iter()
+        .map(|s| s.slug.len())
+        .max()
+        .unwrap_or(20)
+        .min(40);
     for s in &hits {
         let seal = if s.verified { "✓" } else { " " };
-        println!(
-            "{seal} {:<w$}  {:>8}  {}",
-            s.slug,
-            s.price(),
-            s.name,
-            w = w
-        );
+        println!("{seal} {:<w$}  {:>8}  {}", s.slug, s.price(), s.name, w = w);
     }
     println!();
-    println!("{} result(s). Install one with:  claudeskillspro install <slug>", hits.len());
+    println!(
+        "{} result(s). Install one with:  claudeskillspro install <slug>",
+        hits.len()
+    );
     Ok(())
 }
 

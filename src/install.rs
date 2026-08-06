@@ -39,10 +39,9 @@ pub async fn install(slug: &str, dir: Option<&Path>, force: bool) -> Result<i32>
     // bandwidth, and prints a confusing "unverified" warning about a bundle that
     // is then thrown away.
     if !force {
-        if let (Some(receipt), Ok(listing)) = (
-            skills_dir::read_receipt(&target),
-            client.skill(slug).await,
-        ) {
+        if let (Some(receipt), Ok(listing)) =
+            (skills_dir::read_receipt(&target), client.skill(slug).await)
+        {
             if receipt.version == listing.version {
                 println!("`{slug}` {} is already installed.", receipt.version);
                 return Ok(0);
@@ -100,8 +99,7 @@ pub async fn install(slug: &str, dir: Option<&Path>, force: bool) -> Result<i32>
     if staging.exists() {
         std::fs::remove_dir_all(&staging).ok();
     }
-    std::fs::create_dir_all(&staging)
-        .with_context(|| format!("create {}", staging.display()))?;
+    std::fs::create_dir_all(&staging).with_context(|| format!("create {}", staging.display()))?;
 
     if let Err(e) = unpack(&bytes, &staging) {
         std::fs::remove_dir_all(&staging).ok();
@@ -150,8 +148,15 @@ fn unpack(bytes: &[u8], into: &Path) -> Result<()> {
     archive.set_overwrite(false);
     for entry in archive.entries().context("read bundle entries")? {
         let mut entry = entry.context("read bundle entry")?;
-        let path = entry.path().context("bundle entry has no path")?.into_owned();
-        if path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        let path = entry
+            .path()
+            .context("bundle entry has no path")?
+            .into_owned();
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             bail!("bundle contains an unsafe path: {}", path.display());
         }
         entry

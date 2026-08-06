@@ -21,7 +21,10 @@ pub async fn login(with_key: Option<String>, no_browser: bool) -> Result<()> {
             .session()
             .await
             .context("that key was not accepted")?;
-        let workspace_id = session["workspace_id"].as_str().unwrap_or_default().to_string();
+        let workspace_id = session["workspace_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         config::save(&config::Config {
             token: Some(key),
             workspace_id: Some(workspace_id.clone()),
@@ -104,7 +107,10 @@ pub async fn whoami(json: bool) -> Result<()> {
         return Ok(());
     }
 
-    println!("workspace:  {}", session["workspace_id"].as_str().unwrap_or("?"));
+    println!(
+        "workspace:  {}",
+        session["workspace_id"].as_str().unwrap_or("?")
+    );
     if let Some(email) = session["email"].as_str() {
         println!("account:    {email}");
     }

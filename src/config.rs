@@ -26,8 +26,8 @@ pub struct Config {
 }
 
 pub fn path() -> Result<PathBuf> {
-    let base = dirs::config_dir()
-        .context("cannot find a config directory to store credentials in")?;
+    let base =
+        dirs::config_dir().context("cannot find a config directory to store credentials in")?;
     Ok(base.join("claudeskillspro").join("config.toml"))
 }
 
@@ -94,7 +94,10 @@ mod tests {
     #[test]
     fn a_config_with_no_token_round_trips_without_null_keys() {
         let toml = toml::to_string_pretty(&Config::default()).unwrap();
-        assert!(!toml.contains("token"), "absent fields must be omitted, not null");
+        assert!(
+            !toml.contains("token"),
+            "absent fields must be omitted, not null"
+        );
         let back: Config = toml::from_str(&toml).unwrap();
         assert!(back.token.is_none());
     }

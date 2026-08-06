@@ -114,7 +114,10 @@ impl Client {
     }
 
     /// Map a response to the errors callers actually branch on.
-    async fn decode<T: for<'de> Deserialize<'de>>(res: reqwest::Response, what: &str) -> Result<T, ApiError> {
+    async fn decode<T: for<'de> Deserialize<'de>>(
+        res: reqwest::Response,
+        what: &str,
+    ) -> Result<T, ApiError> {
         let status = res.status();
         if status.is_success() {
             return res
@@ -127,9 +130,9 @@ impl Client {
             401 | 403 => ApiError::Unauthorized,
             402 => ApiError::PaymentRequired(what.to_string()),
             404 => ApiError::NotFound(what.to_string()),
-            501 => ApiError::NotImplemented(format!(
-                "the server has not enabled this yet ({what})"
-            )),
+            501 => {
+                ApiError::NotImplemented(format!("the server has not enabled this yet ({what})"))
+            }
             _ => ApiError::Other(anyhow!("{status} from the API: {}", body.trim())),
         })
     }
@@ -165,10 +168,7 @@ impl Client {
 
     pub async fn download(&self, slug: &str) -> Result<Download, ApiError> {
         let res = self
-            .req(
-                reqwest::Method::GET,
-                &format!("/v1/skills/{slug}/download"),
-            )
+            .req(reqwest::Method::GET, &format!("/v1/skills/{slug}/download"))
             .send()
             .await
             .map_err(|e| ApiError::Other(e.into()))?;
@@ -274,7 +274,9 @@ impl Client {
             // 428 pending, 429 slow down — both mean keep waiting.
             428 | 429 => Ok(None),
             403 => Err(anyhow!("sign-in was rejected in the browser")),
-            410 => Err(anyhow!("that sign-in expired — run `claudeskillspro login` again")),
+            410 => Err(anyhow!(
+                "that sign-in expired — run `claudeskillspro login` again"
+            )),
             s => Err(anyhow!("unexpected {s} while waiting for approval")),
         }
     }

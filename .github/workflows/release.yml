@@ -1,0 +1,202 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release (e.g. 0.1.0)'
+        required: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  build:
+    name: Build - ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu,  os: ubuntu-latest,  name: linux-x86_64,   ext: tar.gz }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-latest,  name: linux-arm64,    ext: tar.gz, cross: true }
+          - { target: x86_64-apple-darwin,       os: macos-latest,   name: darwin-x86_64,  ext: tar.gz }
+          - { target: aarch64-apple-darwin,      os: macos-latest,   name: darwin-arm64,   ext: tar.gz }
+          - { target: x86_64-pc-windows-msvc,    os: windows-latest, name: windows-x86_64, ext: zip }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: taiki-e/install-action@cross
+        if: matrix.cross
+      - name: Build (cross)
+        if: matrix.cross
+        run: cross build --release --target ${{ matrix.target }}
+      - name: Build (native)
+        if: "!matrix.cross"
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/claudeskillspro dist/
+          cd dist
+          tar -czf claudeskillspro-${{ matrix.name }}.tar.gz claudeskillspro
+          shasum -a 256 claudeskillspro-${{ matrix.name }}.tar.gz > claudeskillspro-${{ matrix.name }}.tar.gz.sha256
+          rm claudeskillspro
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist -Force
+          Copy-Item target/${{ matrix.target }}/release/claudeskillspro.exe dist/
+          Compress-Archive -Path dist/claudeskillspro.exe -DestinationPath dist/claudeskillspro-${{ matrix.name }}.zip
+          $hash = (Get-FileHash dist/claudeskillspro-${{ matrix.name }}.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  claudeskillspro-${{ matrix.name }}.zip" | Out-File dist/claudeskillspro-${{ matrix.name }}.zip.sha256 -Encoding ASCII
+          Remove-Item dist/claudeskillspro.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: claudeskillspro-${{ matrix.name }}
+          path: dist/claudeskillspro-${{ matrix.name }}.*
+          retention-days: 1
+
+  release:
+    name: Create Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
+          else
+            echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: v${{ steps.version.outputs.version }}
+          files: artifacts/*
+          generate_release_notes: true
+          prerelease: ${{ contains(steps.version.outputs.version, '-') }}
+
+  publish-npm:
+    name: Publish to npm
+    needs: release
+    runs-on: ubuntu-latest
+    if: "!contains(needs.release.outputs.version, '-')"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      # The five per-platform packages the wrapper's optionalDependencies point
+      # at. They exist only here -- there is nothing to keep in sync in the repo.
+      #
+      # Every step below fails the job on error, deliberately. Publishing the
+      # wrapper after a platform package failed would ship a package whose
+      # optionalDependencies name something that does not exist, and every user
+      # on that platform would get "no binary found" with no way to tell it from
+      # a local problem.
+      - name: Publish platform packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.release.outputs.version }}"
+          declare -A PLATFORMS=(
+            ["linux-x86_64"]="linux-x64:tar.gz"
+            ["linux-arm64"]="linux-arm64:tar.gz"
+            ["darwin-x86_64"]="darwin-x64:tar.gz"
+            ["darwin-arm64"]="darwin-arm64:tar.gz"
+            ["windows-x86_64"]="win32-x64:zip"
+          )
+          for build_name in "${!PLATFORMS[@]}"; do
+            IFS=':' read -r npm_platform ext <<< "${PLATFORMS[$build_name]}"
+            pkg_name="@claudeskillspro/cli-${npm_platform}"
+            pkg_dir="packages/npm/cli-${npm_platform}"
+            artifact="artifacts/claudeskillspro-${build_name}.${ext}"
+
+            test -f "$artifact" || { echo "missing artifact $artifact"; exit 1; }
+
+            mkdir -p "${pkg_dir}/bin"
+            if [ "$ext" = "zip" ]; then
+              unzip -q "$artifact" -d "${pkg_dir}/bin"
+            else
+              tar -xzf "$artifact" -C "${pkg_dir}/bin"
+            fi
+            # The tar preserves the executable bit; the zip does not carry one,
+            # so set it explicitly or the launcher dies with EACCES.
+            chmod +x "${pkg_dir}/bin/"* || true
+
+            npm_os="${npm_platform%-*}"; npm_arch="${npm_platform##*-}"
+            cat > "${pkg_dir}/package.json" << EOF
+          {
+            "name": "${pkg_name}",
+            "version": "${VERSION}",
+            "description": "claudeskillspro binary for ${npm_platform}",
+            "license": "MIT",
+            "repository": { "type": "git", "url": "https://github.com/claudeskillspro/cli.git" },
+            "os": ["${npm_os}"],
+            "cpu": ["${npm_arch}"],
+            "files": ["bin"]
+          }
+          EOF
+            (cd "${pkg_dir}" && npm publish --access public --provenance)
+            echo "published ${pkg_name}@${VERSION}"
+          done
+
+      - name: Publish the wrapper
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        working-directory: packages/npm/claudeskillspro
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.release.outputs.version }}"
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          # Pin optionalDependencies to this exact version. Left at whatever the
+          # repo happened to say, a release would point at the previous version's
+          # binaries.
+          VERSION="$VERSION" node -e '
+            const fs = require("fs");
+            const p = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            for (const k of Object.keys(p.optionalDependencies || {})) {
+              p.optionalDependencies[k] = process.env.VERSION;
+            }
+            fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n");
+          '
+          npm install
+          npm run build
+          npm publish --access public --provenance
+
+  publish-crates:
+    name: Publish to crates.io
+    needs: release
+    runs-on: ubuntu-latest
+    if: "!contains(needs.release.outputs.version, '-')"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        # `cargo install claudeskillspro` is the fallback the npm launcher tells
+        # unsupported platforms to use, so this must actually work.
+        run: cargo publish

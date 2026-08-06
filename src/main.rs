@@ -164,7 +164,9 @@ async fn run() -> Result<i32> {
             .await
             .map(|_| 0),
         Commands::Show { slug, json } => search::show(&slug, json).await.map(|_| 0),
-        Commands::Install { slug, dir, force } => install::install(&slug, dir.as_deref(), force).await,
+        Commands::Install { slug, dir, force } => {
+            install::install(&slug, dir.as_deref(), force).await
+        }
         Commands::List {
             purchased,
             dir,
@@ -187,6 +189,8 @@ async fn run() -> Result<i32> {
             path,
             price_cents,
             private,
-        } => publish::publish(&path, price_cents, private).await.map(|_| 0),
+        } => publish::publish(&path, price_cents, private)
+            .await
+            .map(|_| 0),
     }
 }

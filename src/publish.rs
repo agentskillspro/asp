@@ -68,15 +68,17 @@ pub fn verify(path: &Path, json: bool) -> Result<bool> {
             .with_context(|| format!("read {}", skill_md.display()))?;
         let fm = frontmatter(&body);
         match fm {
-            None => problems.push(
-                "SKILL.md has no YAML frontmatter — it must start with a `---` block".into(),
-            ),
+            None => problems
+                .push("SKILL.md has no YAML frontmatter — it must start with a `---` block".into()),
             Some(fm) => {
                 // These two are what Claude Code matches on to decide whether a
                 // skill applies. A skill missing either will never fire, which is
                 // the single most common reason a published skill does nothing.
                 for key in ["name", "description"] {
-                    if !fm.lines().any(|l| l.trim_start().starts_with(&format!("{key}:"))) {
+                    if !fm
+                        .lines()
+                        .any(|l| l.trim_start().starts_with(&format!("{key}:")))
+                    {
                         problems.push(format!("frontmatter is missing `{key}:`"));
                     }
                 }
@@ -112,7 +114,10 @@ pub fn verify(path: &Path, json: bool) -> Result<bool> {
 
     if ok {
         println!("{}: looks publishable.", path.display());
-        println!("Run `pruf check {}` for a full quality report.", path.display());
+        println!(
+            "Run `pruf check {}` for a full quality report.",
+            path.display()
+        );
     } else {
         println!("{}: {} problem(s)", path.display(), problems.len());
         for p in &problems {
