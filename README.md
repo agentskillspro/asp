@@ -19,19 +19,63 @@ cargo install claudeskillspro
 ## What it does
 
 ```
-claudeskillspro login                    sign in (opens a browser, or shows a code)
-claudeskillspro search <query>           search the marketplace
+  authoring (no account, no network)
+claudeskillspro new <name>               scaffold a skill that will actually fire
+claudeskillspro verify [path]            structural check
+claudeskillspro scan [path]              security scan -- runs locally
+claudeskillspro package [path]           build the .tar.zst bundle
+claudeskillspro doctor                   where things are and whether they answer
+
+  the catalogue
+claudeskillspro login                    sign in (browser, or a code on a headless box)
+claudeskillspro search <query>           search
 claudeskillspro show <slug>              price, version, quality score
 claudeskillspro install <slug>           install into ~/.claude/skills/
-claudeskillspro list                     what is installed
-claudeskillspro list --purchased         what this workspace has bought
+claudeskillspro list [--purchased]       what is installed, or what you have bought
 claudeskillspro uninstall <slug>         remove it
+claudeskillspro publish [path]           list it
 claudeskillspro buy <slug> [--crypto]    buy a paid skill (12% off in crypto)
-claudeskillspro verify [path]            check a skill before publishing
-claudeskillspro publish [path]           list it on the marketplace
+
+  versions
+claudeskillspro pin <slug> / unpin       hold a skill where it is
+claudeskillspro upgrade [--dry-run]      bring things up to date, skipping pins
+claudeskillspro deps <slug>              what it needs, and what is missing
+
+  execution
+claudeskillspro run <skill> --input '{}' run it (needs a self-hosted core)
+
+  backends
+claudeskillspro core list / add / use / remove
 ```
 
 Every read command takes `--json`, so this is usable from scripts.
+
+## Two backends, one CLI
+
+The thing the CLI talks to is a **core**, and there are two kinds:
+
+- **cloud** — `api.claudeskillspro.com`, the public marketplace.
+- **on-prem** — a self-hosted [kungfu](https://kungfu.claudeskillspro.com)
+  server, for orgs whose skills never leave their network.
+
+```bash
+claudeskillspro core add work https://kungfu.acme.internal --api-key ...
+claudeskillspro --core work search payroll
+claudeskillspro core use work        # make it the default
+```
+
+Same commands, same output. You can evaluate on the public marketplace and move
+on-prem without relearning anything or rewriting a script.
+
+They are not identical, and the CLI does not pretend otherwise: it asks each core
+what it supports (`GET /v1/capabilities`) and says so plainly. `buy` against your
+own server says there is no marketplace to buy from; `run` against the cloud says
+to point at a kungfu server. Neither 404s at you.
+
+Credentials are stored per core, because the two authenticate differently — a
+`cspk_` token for the marketplace, an `X-API-Key` for kungfu. A cloud token is
+never sent to an internal host, and `core add` refuses a credential of the wrong
+type for the server it just probed.
 
 ## Where skills go
 
@@ -80,6 +124,8 @@ Browsing and installing free skills need no account at all.
 | 0 | fine |
 | 1 | something failed |
 | 3 | the skill needs buying first — `claudeskillspro buy <slug>` |
+| 4 | `scan` found something critical |
+| 5 | the skill ran and failed (as opposed to not running) |
 
 3 is separate on purpose: for a marketplace client, "you have not bought this" is
 a normal answer, and a script should be able to branch on it without parsing
@@ -91,7 +137,7 @@ prose.
 |---|---|
 | **claudeskillspro** | this — the consumer client for the marketplace |
 | [**pruf**](https://pruf.claudeskillspro.com) | the skill linter. `verify` does structural checks; `pruf` answers the harder question of whether a skill actually fires |
-| [**kungfu**](https://kungfu.claudeskillspro.com) | the self-hosted skills server for enterprises: WASM sandbox, private registry, security scanning, runs behind your firewall |
+| [**kungfu**](https://kungfu.claudeskillspro.com) | the self-hosted skills *server*: WASM sandbox, private registry, runs behind your firewall. This CLI drives it as an on-prem core; its security scanner is ported here so `scan` works offline |
 
 They are separate because they are separate jobs. This one stays small enough to
 read in a sitting.
@@ -102,6 +148,7 @@ read in a sitting.
 |---|---|
 | `CSP_API_URL` | API base. Defaults to `https://api.claudeskillspro.com`. |
 | `CSP_API_KEY` | A key to use instead of `login`. |
+| `CSP_CORE` | Which backend to use, same as `--core`. |
 | `CLAUDE_SKILLS_DIR` | Where skills install. |
 
 The credential is stored in `~/.config/claudeskillspro/config.toml`, mode `0600`.
