@@ -40,6 +40,30 @@ pub struct Receipt {
     /// sha256 of the bundle, when the API supplied one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// Held at this version — `upgrade` skips it and says so.
+    ///
+    /// On the receipt rather than in a central index, like everything else here.
+    /// kungfu keeps installed state in SQLite, which disagrees with reality the
+    /// moment somebody deletes a skill folder by hand — and people do, because
+    /// it is just a folder. The receipt lives *in* the directory, so deleting
+    /// the directory is the uninstall and nothing can drift.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// Slugs this skill declares a dependency on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<String>,
+    /// Which core it came from, so `upgrade` asks the right one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core: Option<String>,
+}
+
+/// Rewrite a skill's receipt in place.
+pub fn write_receipt(dir: &Path, receipt: &Receipt) -> Result<()> {
+    std::fs::write(
+        dir.join(RECEIPT),
+        serde_json::to_string_pretty(receipt).context("serialise receipt")?,
+    )
+    .with_context(|| format!("write {}", dir.join(RECEIPT).display()))
 }
 
 /// Resolve the directory skills are installed into.

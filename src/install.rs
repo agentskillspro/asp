@@ -116,11 +116,19 @@ pub async fn install(
         bail!("the bundle for `{slug}` contains no SKILL.md — refusing to install it");
     }
 
+    // Preserve a pin across a reinstall: someone who pinned a skill and then ran
+    // `install --force` still means it to be held.
+    let was_pinned = skills_dir::read_receipt(&target)
+        .map(|r| r.pinned)
+        .unwrap_or(false);
     let receipt = Receipt {
         slug: slug.to_string(),
         version: version.clone(),
         installed_at: now_rfc3339(),
         sha256: download.sha256.clone(),
+        pinned: was_pinned,
+        dependencies: Vec::new(),
+        core: Some(client.core_name().to_string()),
     };
     std::fs::write(
         staging.join(RECEIPT),

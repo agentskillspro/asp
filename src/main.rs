@@ -19,6 +19,7 @@ mod core;
 mod cores_cmd;
 mod install;
 mod local;
+mod pins;
 mod publish;
 mod scan;
 mod search;
@@ -141,6 +142,36 @@ enum Commands {
         slug: String,
         #[arg(long)]
         dir: Option<PathBuf>,
+    },
+    /// Hold a skill at its installed version.
+    Pin {
+        slug: String,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Release a pin.
+    Unpin {
+        slug: String,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
+    /// Show what a skill depends on.
+    Deps {
+        slug: String,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Bring installed skills up to date. Pinned ones are skipped.
+    Upgrade {
+        /// Upgrade only this skill.
+        slug: Option<String>,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Show what would change without changing it.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Buy a paid skill.
     Buy {
@@ -270,6 +301,12 @@ async fn run() -> Result<i32> {
             }
         }
         Commands::Uninstall { slug, dir } => install::uninstall(&slug, dir.as_deref()).map(|_| 0),
+        Commands::Pin { slug, dir } => pins::pin(&slug, dir.as_deref(), true).map(|_| 0),
+        Commands::Unpin { slug, dir } => pins::pin(&slug, dir.as_deref(), false).map(|_| 0),
+        Commands::Deps { slug, dir, json } => pins::deps(&slug, dir.as_deref(), json).map(|_| 0),
+        Commands::Upgrade { slug, dir, dry_run } => {
+            pins::upgrade(core, slug.as_deref(), dir.as_deref(), dry_run).await
+        }
         Commands::Buy {
             slug,
             crypto,
