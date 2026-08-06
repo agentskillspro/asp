@@ -25,10 +25,13 @@ pub async fn login(with_key: Option<String>, no_browser: bool) -> Result<()> {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        config::save(&config::Config {
-            token: Some(key),
-            workspace_id: Some(workspace_id.clone()),
-        })?;
+        // Mutate rather than replace: constructing a fresh Config here would
+        // discard every configured core, so signing in would silently forget
+        // the on-prem servers someone had set up.
+        let mut cfg = config::load()?;
+        cfg.token = Some(key);
+        cfg.workspace_id = Some(workspace_id.clone());
+        config::save(&cfg)?;
         println!("Signed in to workspace {workspace_id}.");
         return Ok(());
     }
@@ -61,10 +64,10 @@ pub async fn login(with_key: Option<String>, no_browser: bool) -> Result<()> {
         tokio::time::sleep(interval).await;
 
         if let Some(grant) = client.device_poll(&start.device_code).await? {
-            config::save(&config::Config {
-                token: Some(grant.token),
-                workspace_id: Some(grant.workspace_id.clone()),
-            })?;
+            let mut cfg = config::load()?;
+            cfg.token = Some(grant.token);
+            cfg.workspace_id = Some(grant.workspace_id.clone());
+            config::save(&cfg)?;
             println!();
             println!("Signed in to workspace {}.", grant.workspace_id);
             println!(
@@ -99,7 +102,7 @@ pub async fn whoami(json: bool) -> Result<()> {
         return Ok(());
     }
 
-    let client = Client::from_config()?;
+    let client = Client::resolve(None)?;
     let session = client.session().await?;
 
     if json {

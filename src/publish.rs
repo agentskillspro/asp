@@ -5,11 +5,15 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 
 use crate::api::{ApiError, Client};
+use crate::core::Capability;
 use crate::install;
 
 /// Buy a skill, then install it.
-pub async fn buy(slug: &str, crypto: bool, no_install: bool) -> Result<i32> {
-    let client = Client::from_config()?;
+pub async fn buy(core: Option<&str>, slug: &str, crypto: bool, no_install: bool) -> Result<i32> {
+    let mut client = Client::resolve(core)?;
+    // There is nothing to buy on a server you own, so say that plainly rather
+    // than letting the request 404 somewhere confusing.
+    client.require(Capability::Purchase).await?;
     if !client.is_authenticated() {
         bail!("buying needs an account — run `claudeskillspro login` first");
     }
@@ -20,7 +24,7 @@ pub async fn buy(slug: &str, crypto: bool, no_install: bool) -> Result<i32> {
         return if no_install {
             Ok(0)
         } else {
-            install::install(slug, None, false).await
+            install::install(core, slug, None, false).await
         };
     }
 
@@ -47,7 +51,7 @@ pub async fn buy(slug: &str, crypto: bool, no_install: bool) -> Result<i32> {
         return Ok(0);
     }
     println!("Installing…");
-    install::install(slug, None, false).await
+    install::install(core, slug, None, false).await
 }
 
 /// Check a skill directory looks publishable.
@@ -128,8 +132,14 @@ pub fn verify(path: &Path, json: bool) -> Result<bool> {
 }
 
 /// Publish a skill to the marketplace.
-pub async fn publish(path: &Path, price_cents: i64, private: bool) -> Result<()> {
-    let client = Client::from_config()?;
+pub async fn publish(
+    core: Option<&str>,
+    path: &Path,
+    price_cents: i64,
+    private: bool,
+) -> Result<()> {
+    let mut client = Client::resolve(core)?;
+    client.require(Capability::Publish).await?;
     if !client.is_authenticated() {
         bail!("publishing needs an account — run `claudeskillspro login` first");
     }

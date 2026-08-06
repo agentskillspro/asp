@@ -17,7 +17,12 @@ use crate::skills_dir::{self, Receipt, RECEIPT};
 /// answer for a marketplace, not an error.
 pub const EXIT_PAYMENT_REQUIRED: i32 = 3;
 
-pub async fn install(slug: &str, dir: Option<&Path>, force: bool) -> Result<i32> {
+pub async fn install(
+    core: Option<&str>,
+    slug: &str,
+    dir: Option<&Path>,
+    force: bool,
+) -> Result<i32> {
     let target_root = skills_dir::resolve(dir)?;
     let target = target_root.join(slug);
 
@@ -32,7 +37,7 @@ pub async fn install(slug: &str, dir: Option<&Path>, force: bool) -> Result<i32>
         );
     }
 
-    let client = Client::from_config()?;
+    let client = Client::resolve(core)?;
 
     // Check what is already here before downloading anything. Fetching a bundle
     // only to discover the same version is installed wastes the user's time and
@@ -170,8 +175,8 @@ fn unpack(bytes: &[u8], into: &Path) -> Result<()> {
 /// installed. A skill bought on the website is entitled but absent here until
 /// somebody installs it, and that gap is exactly what people come to the CLI to
 /// close.
-pub async fn purchased(json: bool) -> Result<()> {
-    let client = Client::from_config()?;
+pub async fn purchased(core: Option<&str>, json: bool) -> Result<()> {
+    let client = Client::resolve(core)?;
     if !client.is_authenticated() {
         bail!("this needs an account — run `claudeskillspro login` first");
     }

@@ -11,6 +11,7 @@ use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::config;
+use crate::core::{self, Capability, Core, Kind};
 
 /// A marketplace listing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,39 +79,84 @@ pub enum ApiError {
 
 pub struct Client {
     http: reqwest::Client,
-    base: String,
-    token: Option<String>,
+    /// Which backend this client talks to. Every request goes through
+    /// `core.authorize`, so a cloud token can never reach an on-prem host.
+    core: Core,
+    /// Profile name, for error messages that need to name it.
+    name: String,
 }
 
 impl Client {
-    pub fn new(token: Option<String>) -> Result<Self> {
-        let http = reqwest::Client::builder()
+    fn http() -> Result<reqwest::Client> {
+        reqwest::Client::builder()
             .user_agent(concat!("claudeskillspro/", env!("CARGO_PKG_VERSION")))
             .timeout(std::time::Duration::from_secs(30))
             .build()
-            .context("build HTTP client")?;
+            .context("build HTTP client")
+    }
+
+    /// A client against an explicit core.
+    pub fn for_core(name: &str, core: Core) -> Result<Self> {
         Ok(Self {
-            http,
-            base: config::api_url(),
-            token,
+            http: Self::http()?,
+            core,
+            name: name.to_string(),
         })
     }
 
-    /// A client carrying whatever credential is stored, if any.
-    pub fn from_config() -> Result<Self> {
-        Self::new(config::load()?.token)
+    /// A bare client for one URL, used by `login` before any core exists.
+    pub fn new(token: Option<String>) -> Result<Self> {
+        Ok(Self {
+            http: Self::http()?,
+            core: Core {
+                url: config::api_url(),
+                token,
+                ..Core::cloud()
+            },
+            name: core::CLOUD.to_string(),
+        })
+    }
+
+    /// Resolve the core to use: `--core`, else the selected one, else cloud.
+    pub fn resolve(explicit: Option<&str>) -> Result<Self> {
+        let cfg = config::load()?;
+        let (name, core) = cfg.cores().resolve(explicit)?;
+        Self::for_core(&name, core)
+    }
+
+    pub fn core_name(&self) -> &str {
+        &self.name
+    }
+
+    /// Refuse a command this core cannot serve, probing first if what we know is
+    /// stale.
+    ///
+    /// Asking beats inferring from a 404, which is indistinguishable from a
+    /// typo, an outage, or a proxy in the way.
+    pub async fn require(&mut self, cap: Capability) -> Result<()> {
+        if self.core.capabilities.is_empty() {
+            self.core = core::probe(&self.http, self.core.clone()).await?;
+            // Persist so the next command does not pay the round trip.
+            let mut cfg = config::load()?;
+            if let Some(stored) = cfg.cores.profiles.get_mut(&self.name) {
+                stored.capabilities.clone_from(&self.core.capabilities);
+                stored.probed_at = self.core.probed_at;
+                stored.kind = self.core.kind;
+                let _ = config::save(&cfg);
+            }
+        }
+        self.core.require(cap)
     }
 
     pub fn is_authenticated(&self) -> bool {
-        self.token.is_some()
+        self.core.is_authenticated()
     }
 
     fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        let r = self.http.request(method, format!("{}{}", self.base, path));
-        match &self.token {
-            Some(t) => r.bearer_auth(t),
-            None => r,
-        }
+        self.core.authorize(
+            self.http
+                .request(method, format!("{}{}", self.core.url, path)),
+        )
     }
 
     /// Map a response to the errors callers actually branch on.
@@ -144,6 +190,25 @@ impl Client {
         verified: bool,
         limit: usize,
     ) -> Result<Vec<Skill>, ApiError> {
+        // A kungfu server has no search endpoint -- it serves the whole
+        // registry and expects the client to narrow it. That is fine: an
+        // on-prem catalogue is an org's own skills, hundreds at most, where the
+        // marketplace is tens of thousands and needs a real index.
+        if self.core.kind == Kind::Kungfu {
+            let all = self.kungfu_list().await?;
+            let needle = q.to_lowercase();
+            return Ok(all
+                .into_iter()
+                .filter(|s| {
+                    needle.is_empty()
+                        || s.name.to_lowercase().contains(&needle)
+                        || s.slug.to_lowercase().contains(&needle)
+                        || s.description.to_lowercase().contains(&needle)
+                })
+                .take(limit)
+                .collect());
+        }
+
         let mut r = self
             .req(reqwest::Method::GET, "/v1/marketplace/search")
             .query(&[("q", q), ("limit", &limit.to_string())]);
@@ -157,7 +222,53 @@ impl Client {
         Self::decode(res, "search").await
     }
 
+    /// Every skill a kungfu server knows about, mapped onto [`Skill`].
+    ///
+    /// kungfu's `SkillMetadata` has no price, vertical or quality score -- those
+    /// are marketplace concepts. They come back as defaults rather than being
+    /// faked, so `search` output against an on-prem core is honestly sparse
+    /// rather than plausibly wrong.
+    async fn kungfu_list(&self) -> Result<Vec<Skill>, ApiError> {
+        #[derive(Deserialize)]
+        struct KungfuSkill {
+            name: String,
+            #[serde(default)]
+            description: String,
+            #[serde(default)]
+            version: String,
+        }
+
+        let res = self
+            .req(reqwest::Method::GET, "/v1/skills")
+            .send()
+            .await
+            .map_err(|e| ApiError::Other(e.into()))?;
+        let raw: Vec<KungfuSkill> = Self::decode(res, "skills").await?;
+        Ok(raw
+            .into_iter()
+            .map(|k| Skill {
+                slug: k.name.clone(),
+                name: k.name,
+                description: k.description,
+                vertical: String::new(),
+                category: String::new(),
+                price_cents: 0,
+                version: k.version,
+                verified: false,
+                quality: 0,
+            })
+            .collect())
+    }
+
     pub async fn skill(&self, slug: &str) -> Result<Skill, ApiError> {
+        if self.core.kind == Kind::Kungfu {
+            return self
+                .kungfu_list()
+                .await?
+                .into_iter()
+                .find(|s| s.slug == slug)
+                .ok_or_else(|| ApiError::NotFound(slug.to_string()));
+        }
         let res = self
             .req(reqwest::Method::GET, &format!("/v1/skills/{slug}"))
             .send()
@@ -250,7 +361,7 @@ impl Client {
     pub async fn device_start(&self) -> Result<DeviceStart> {
         let res = self
             .http
-            .post(format!("{}/v1/auth/device/start", self.base))
+            .post(format!("{}/v1/auth/device/start", self.core.url))
             .send()
             .await
             .context("start device login")?
@@ -263,7 +374,7 @@ impl Client {
     pub async fn device_poll(&self, device_code: &str) -> Result<Option<DeviceGrant>> {
         let res = self
             .http
-            .post(format!("{}/v1/auth/device/poll", self.base))
+            .post(format!("{}/v1/auth/device/poll", self.core.url))
             .json(&serde_json::json!({ "device_code": device_code }))
             .send()
             .await

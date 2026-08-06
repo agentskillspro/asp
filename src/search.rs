@@ -8,6 +8,7 @@ use anyhow::{bail, Result};
 use crate::api::Client;
 
 pub async fn search(
+    core: Option<&str>,
     query: &str,
     vertical: Option<&str>,
     verified: bool,
@@ -18,7 +19,7 @@ pub async fn search(
         bail!("what should I search for? e.g. `claudeskillspro search contract review`");
     }
 
-    let client = Client::from_config()?;
+    let client = Client::resolve(core)?;
     let hits = client.search(query, vertical, verified, limit).await?;
 
     if json {
@@ -27,7 +28,7 @@ pub async fn search(
     }
 
     if hits.is_empty() {
-        println!("Nothing matched \"{query}\".");
+        println!("Nothing matched \"{query}\" on `{}`.", client.core_name());
         return Ok(());
     }
 
@@ -44,15 +45,18 @@ pub async fn search(
         println!("{seal} {:<w$}  {:>8}  {}", s.slug, s.price(), s.name, w = w);
     }
     println!();
+    // Name the core. With both a cloud and an on-prem profile configured,
+    // "nothing matched" is ambiguous unless you know which catalogue was asked.
     println!(
-        "{} result(s). Install one with:  claudeskillspro install <slug>",
-        hits.len()
+        "{} result(s) from `{}`. Install one with:  claudeskillspro install <slug>",
+        hits.len(),
+        client.core_name()
     );
     Ok(())
 }
 
-pub async fn show(slug: &str, json: bool) -> Result<()> {
-    let client = Client::from_config()?;
+pub async fn show(core: Option<&str>, slug: &str, json: bool) -> Result<()> {
+    let client = Client::resolve(core)?;
     let s = client.skill(slug).await?;
 
     if json {

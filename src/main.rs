@@ -15,6 +15,8 @@ use clap::{Parser, Subcommand};
 mod api;
 mod auth;
 mod config;
+mod core;
+mod cores_cmd;
 mod install;
 mod publish;
 mod search;
@@ -30,12 +32,49 @@ mod skills_dir;
                   when that exists), which is where Claude Code loads them from."
 )]
 struct Cli {
+    /// Which backend to talk to — a profile from `claudeskillspro core list`.
+    ///
+    /// Defaults to the selected core, or the public marketplace.
+    #[arg(long, global = true, value_name = "NAME", env = "CSP_CORE")]
+    core: Option<String>,
+
     #[command(subcommand)]
     command: Commands,
 }
 
 #[derive(Subcommand)]
+enum CoreCmd {
+    /// Show configured backends.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a backend. Probed on add, so a wrong URL fails now rather than later.
+    Add {
+        /// Profile name, e.g. `work`.
+        name: String,
+        /// Base URL of a ClaudeSkillPro API or a kungfu server.
+        url: String,
+        /// `X-API-Key` for a kungfu server.
+        #[arg(long)]
+        api_key: Option<String>,
+        /// `cspk_` token for a ClaudeSkillPro API.
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// Select the backend used when `--core` is not given.
+    Use { name: String },
+    /// Forget a backend.
+    Remove { name: String },
+}
+
+#[derive(Subcommand)]
 enum Commands {
+    /// Manage backends: the public marketplace, or your own kungfu server.
+    Core {
+        #[command(subcommand)]
+        command: CoreCmd,
+    },
     /// Sign in to ClaudeSkillPro.
     Login {
         /// Use an API key instead of the browser flow. For CI, where there is
@@ -147,7 +186,19 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<i32> {
     let cli = Cli::parse();
+    let core = cli.core.as_deref();
     match cli.command {
+        Commands::Core { command } => match command {
+            CoreCmd::List { json } => cores_cmd::list(json).map(|_| 0),
+            CoreCmd::Add {
+                name,
+                url,
+                api_key,
+                token,
+            } => cores_cmd::add(&name, &url, api_key, token).await.map(|_| 0),
+            CoreCmd::Use { name } => cores_cmd::use_core(&name).map(|_| 0),
+            CoreCmd::Remove { name } => cores_cmd::remove(&name).map(|_| 0),
+        },
         Commands::Login {
             with_key,
             no_browser,
@@ -160,12 +211,19 @@ async fn run() -> Result<i32> {
             verified,
             limit,
             json,
-        } => search::search(&query.join(" "), vertical.as_deref(), verified, limit, json)
-            .await
-            .map(|_| 0),
-        Commands::Show { slug, json } => search::show(&slug, json).await.map(|_| 0),
+        } => search::search(
+            core,
+            &query.join(" "),
+            vertical.as_deref(),
+            verified,
+            limit,
+            json,
+        )
+        .await
+        .map(|_| 0),
+        Commands::Show { slug, json } => search::show(core, &slug, json).await.map(|_| 0),
         Commands::Install { slug, dir, force } => {
-            install::install(&slug, dir.as_deref(), force).await
+            install::install(core, &slug, dir.as_deref(), force).await
         }
         Commands::List {
             purchased,
@@ -173,7 +231,7 @@ async fn run() -> Result<i32> {
             json,
         } => {
             if purchased {
-                install::purchased(json).await.map(|_| 0)
+                install::purchased(core, json).await.map(|_| 0)
             } else {
                 install::list(dir.as_deref(), json).map(|_| 0)
             }
@@ -183,13 +241,13 @@ async fn run() -> Result<i32> {
             slug,
             crypto,
             no_install,
-        } => publish::buy(&slug, crypto, no_install).await,
+        } => publish::buy(core, &slug, crypto, no_install).await,
         Commands::Verify { path, json } => publish::verify(&path, json).map(|ok| i32::from(!ok)),
         Commands::Publish {
             path,
             price_cents,
             private,
-        } => publish::publish(&path, price_cents, private)
+        } => publish::publish(core, &path, price_cents, private)
             .await
             .map(|_| 0),
     }

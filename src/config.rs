@@ -16,13 +16,44 @@ pub const DEFAULT_API_URL: &str = "https://api.claudeskillspro.com";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Config {
-    /// The `cspk_` machine key, when signed in.
+    /// The `cspk_` machine key for the cloud core, when signed in.
+    ///
+    /// Kept at the top level rather than moved onto the `cloud` profile so that
+    /// a config written before cores existed still signs in. `cores()` folds it
+    /// into the cloud profile on read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     /// The workspace the token acts in. Cached only so `whoami` can say
     /// something useful while offline; the API is always the authority.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
+    /// Configured backends. See `core.rs`.
+    #[serde(default, flatten)]
+    pub cores: crate::core::Cores,
+}
+
+impl Config {
+    /// Cores with the legacy top-level cloud credential folded in.
+    ///
+    /// Someone who signed in before this existed has a `token` and no profiles;
+    /// they must not have to log in again to keep working.
+    pub fn cores(&self) -> crate::core::Cores {
+        let mut cores = crate::core::Cores {
+            current: self.cores.current.clone(),
+            profiles: self.cores.profiles.clone(),
+        };
+        let cloud = cores
+            .profiles
+            .entry(crate::core::CLOUD.to_string())
+            .or_insert_with(crate::core::Core::cloud);
+        if cloud.token.is_none() {
+            cloud.token.clone_from(&self.token);
+        }
+        if cloud.workspace_id.is_none() {
+            cloud.workspace_id.clone_from(&self.workspace_id);
+        }
+        cores
+    }
 }
 
 pub fn path() -> Result<PathBuf> {
@@ -70,12 +101,34 @@ pub fn save(cfg: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Forget the stored credential. Idempotent — signing out twice is not an error.
+/// Forget stored credentials, keeping configured cores.
+///
+/// Idempotent — signing out twice is not an error.
+///
+/// Deletes credentials, **not** the file. Removing the file would also forget
+/// every on-prem server someone had configured, so `logout` would quietly
+/// destroy setup that has nothing to do with being signed in.
 pub fn clear() -> Result<()> {
     let p = path()?;
-    if p.exists() {
-        std::fs::remove_file(&p).with_context(|| format!("remove {}", p.display()))?;
+    if !p.exists() {
+        return Ok(());
     }
+
+    let mut cfg = load()?;
+    cfg.token = None;
+    cfg.workspace_id = None;
+    for core in cfg.cores.profiles.values_mut() {
+        core.token = None;
+        core.api_key = None;
+        core.workspace_id = None;
+    }
+
+    // Nothing left worth keeping: remove the file so a fresh start really is one.
+    if cfg.cores.profiles.is_empty() && cfg.cores.current.is_none() {
+        std::fs::remove_file(&p).with_context(|| format!("remove {}", p.display()))?;
+        return Ok(());
+    }
+    save(&cfg)?;
     Ok(())
 }
 
