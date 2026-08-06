@@ -128,6 +128,26 @@ impl Client {
         &self.name
     }
 
+    pub fn core_url(&self) -> &str {
+        &self.core.url
+    }
+
+    /// Contact the core and record what it can do. Doubles as a reachability
+    /// check for `doctor`.
+    pub async fn probe(&mut self) -> Result<()> {
+        self.core = core::probe(&self.http, self.core.clone()).await?;
+        Ok(())
+    }
+
+    /// Capability names for display.
+    pub fn capability_names(&self) -> Vec<String> {
+        self.core
+            .capabilities
+            .iter()
+            .map(|c| format!("{c:?}").to_lowercase())
+            .collect()
+    }
+
     /// Refuse a command this core cannot serve, probing first if what we know is
     /// stale.
     ///

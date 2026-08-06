@@ -1,0 +1,299 @@
+//! Commands that need no backend at all: `new`, `scan`, `package`, `doctor`.
+//!
+//! These work offline and on a laptop with no account. That is deliberate — the
+//! first thing someone does with a skill is write one and check it, and needing
+//! to sign in to do that is a reason not to start.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+
+use crate::api::Client;
+use crate::scan::{self, SecurityStatus};
+use crate::skills_dir;
+
+/// Exit code when a scan finds something critical.
+///
+/// Distinct from a generic failure so CI can gate a publish on it without
+/// parsing output.
+pub const EXIT_SCAN_CRITICAL: i32 = 4;
+
+/// Scaffold a skill that will actually fire.
+///
+/// The template leads with `description`, because that is what the model matches
+/// on to decide whether a skill applies — and a vague one is the single most
+/// common reason a published skill does nothing at all.
+pub fn new(name: &str, output: Option<&Path>) -> Result<()> {
+    let slug = slugify(name);
+    if slug.is_empty() {
+        bail!("`{name}` has no characters usable in a skill name");
+    }
+    let dir = output.unwrap_or(Path::new(".")).join(&slug);
+
+    if dir.exists() {
+        bail!("{} already exists", dir.display());
+    }
+    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+
+    let title = name.trim();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!(
+            "---\n\
+             name: {title}\n\
+             description: >-\n  \
+             REPLACE ME. Describe exactly when this skill applies, in one or two\n  \
+             sentences, using the words someone would actually use when they need\n  \
+             it. This is what the model matches on — a vague description means the\n  \
+             skill never fires.\n\
+             version: 0.1.0\n\
+             ---\n\
+             \n\
+             # {title}\n\
+             \n\
+             Describe what to do when this skill applies.\n\
+             \n\
+             ## Steps\n\
+             \n\
+             1. …\n\
+             \n\
+             ## Output\n\
+             \n\
+             Describe the shape of a good answer.\n"
+        ),
+    )
+    .context("write SKILL.md")?;
+
+    println!("Created {}", dir.display());
+    println!();
+    println!("Next:");
+    println!("  1. Replace the `description:` — it decides whether the skill ever fires.");
+    println!("  2. claudeskillspro verify {}", dir.display());
+    println!("  3. claudeskillspro scan {}", dir.display());
+    Ok(())
+}
+
+/// Security-scan a skill directory.
+pub fn scan(path: &Path, verbose: bool, json: bool) -> Result<i32> {
+    if !path.exists() {
+        bail!("{} does not exist", path.display());
+    }
+    let result = scan::scan_skill(path)?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    } else {
+        scan::print_scan_result(&result, verbose);
+    }
+
+    // Only critical findings fail. A scanner that exits non-zero on every
+    // "consider reviewing this URL" gets wrapped in `|| true` within a week, and
+    // then it catches nothing.
+    Ok(match result.overall_status {
+        SecurityStatus::Critical => EXIT_SCAN_CRITICAL,
+        _ => 0,
+    })
+}
+
+/// Package a skill into the `.tar.zst` the marketplace serves.
+pub fn package(path: &Path, output: Option<&Path>) -> Result<()> {
+    let skill_md = path.join("SKILL.md");
+    if !skill_md.is_file() {
+        bail!(
+            "no SKILL.md in {} — is that a skill directory?",
+            path.display()
+        );
+    }
+
+    let name = path
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "skill".to_string());
+    let out = output
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(format!("{name}.tar.zst")));
+
+    let mut tar = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar);
+        // Contents at the archive root, not under a directory named after the
+        // skill: `install` unpacks into a directory it has already chosen, and a
+        // nested one would give ~/.claude/skills/<slug>/<slug>/SKILL.md, which
+        // Claude Code would not load.
+        builder
+            .append_dir_all(".", path)
+            .context("add skill files to the archive")?;
+        builder.finish().context("finish the archive")?;
+    }
+
+    let compressed = zstd::stream::encode_all(&tar[..], 19).context("compress")?;
+    std::fs::write(&out, &compressed).with_context(|| format!("write {}", out.display()))?;
+
+    println!("Wrote {} ({} bytes)", out.display(), compressed.len());
+    Ok(())
+}
+
+/// Where things are and whether they answer.
+///
+/// The command to run before asking anyone for help: it distinguishes "the
+/// server is down", "I am pointed at the wrong core" and "my skills are
+/// installing somewhere Claude Code does not read", which otherwise all present
+/// as "it doesn't work".
+pub async fn doctor(core: Option<&str>, json: bool) -> Result<()> {
+    let skills = skills_dir::resolve(None).ok();
+    let installed = skills
+        .as_ref()
+        .filter(|d| d.is_dir())
+        .map(|d| {
+            std::fs::read_dir(d)
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok())
+                        .filter(|e| e.path().is_dir())
+                        .count()
+                })
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+
+    let mut core_name = String::from("(none)");
+    let mut core_url = String::new();
+    let mut reachable = false;
+    let mut caps: Vec<String> = Vec::new();
+    let mut signed_in = false;
+
+    if let Ok(mut client) = Client::resolve(core) {
+        core_name = client.core_name().to_string();
+        core_url = client.core_url().to_string();
+        signed_in = client.is_authenticated();
+        // Probing doubles as the reachability check.
+        reachable = client.probe().await.is_ok();
+        caps = client.capability_names();
+    }
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "skills_dir": skills,
+                "installed": installed,
+                "core": { "name": core_name, "url": core_url,
+                          "reachable": reachable, "signed_in": signed_in,
+                          "capabilities": caps },
+                "version": env!("CARGO_PKG_VERSION"),
+            }))?
+        );
+        return Ok(());
+    }
+
+    println!("claudeskillspro {}", env!("CARGO_PKG_VERSION"));
+    println!();
+    match &skills {
+        Some(d) => println!("skills dir   {}  ({installed} installed)", d.display()),
+        None => println!("skills dir   could not be resolved — set CLAUDE_SKILLS_DIR"),
+    }
+    println!("core         {core_name}  {core_url}");
+    println!(
+        "reachable    {}",
+        if reachable {
+            "yes"
+        } else {
+            "NO — check the URL and that the server is up"
+        }
+    );
+    println!("signed in    {}", if signed_in { "yes" } else { "no" });
+    if !caps.is_empty() {
+        println!("supports     {}", caps.join(", "));
+    }
+    Ok(())
+}
+
+fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut dash = true;
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            dash = false;
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_creates_a_skill_that_verify_accepts() {
+        let tmp = tempfile::tempdir().unwrap();
+        new("Contract Review", Some(tmp.path())).unwrap();
+        let dir = tmp.path().join("contract-review");
+        assert!(dir.join("SKILL.md").is_file());
+        // The scaffold must not itself fail the checks we tell people to run.
+        assert!(crate::publish::verify(&dir, true).unwrap());
+    }
+
+    #[test]
+    fn new_refuses_to_overwrite() {
+        let tmp = tempfile::tempdir().unwrap();
+        new("x y", Some(tmp.path())).unwrap();
+        assert!(new("x y", Some(tmp.path())).is_err());
+    }
+
+    #[test]
+    fn package_round_trips_through_install_unpacking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("mine");
+        std::fs::create_dir_all(src.join("references")).unwrap();
+        std::fs::write(src.join("SKILL.md"), "---\nname: X\n---\nbody").unwrap();
+        std::fs::write(src.join("references/notes.md"), "notes").unwrap();
+
+        let out = tmp.path().join("mine.tar.zst");
+        package(&src, Some(&out)).unwrap();
+
+        // Contents must sit at the archive root, or install would produce
+        // <slug>/<slug>/SKILL.md and Claude Code would not load it.
+        let bytes = std::fs::read(&out).unwrap();
+        let tar = zstd::stream::decode_all(&bytes[..]).unwrap();
+        let mut archive = tar::Archive::new(std::io::Cursor::new(tar));
+        let names: Vec<String> = archive
+            .entries()
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "./SKILL.md" || n == "SKILL.md"),
+            "SKILL.md should be at the archive root, got: {names:?}"
+        );
+    }
+
+    #[test]
+    fn a_clean_skill_scans_zero_and_a_hidden_payload_does_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("SKILL.md"),
+            "---\nname: X\ndescription: does a thing properly\n---\nplain text",
+        )
+        .unwrap();
+        assert_eq!(scan(tmp.path(), false, true).unwrap(), 0);
+
+        // A zero-width character is how instructions get smuggled past a human
+        // reading the diff — the case the scanner exists for.
+        let sneaky = tempfile::tempdir().unwrap();
+        std::fs::write(
+            sneaky.path().join("SKILL.md"),
+            "---\nname: X\ndescription: d\n---\nharmless\u{200b}text",
+        )
+        .unwrap();
+        let result = scan::scan_skill(sneaky.path()).unwrap();
+        assert!(
+            !result.issues.is_empty(),
+            "a zero-width character should be reported"
+        );
+    }
+}

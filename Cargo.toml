@@ -26,6 +26,7 @@ indicatif = "0.17"
 # rustls, not native TLS: one static binary that works the same on a bare Alpine
 # container and a corporate macOS laptop, with no OpenSSL to find at runtime.
 reqwest   = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+regex     = "1"
 serde     = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2      = "0.10"

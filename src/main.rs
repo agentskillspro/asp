@@ -18,7 +18,9 @@ mod config;
 mod core;
 mod cores_cmd;
 mod install;
+mod local;
 mod publish;
+mod scan;
 mod search;
 mod skills_dir;
 
@@ -150,6 +152,37 @@ enum Commands {
         #[arg(long)]
         no_install: bool,
     },
+    /// Scaffold a new skill.
+    New {
+        /// Skill name, e.g. "contract review".
+        name: String,
+        /// Where to create it. Defaults to the current directory.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Security-scan a skill. Runs locally; nothing is uploaded.
+    Scan {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Show every finding, not just the summary.
+        #[arg(long, short)]
+        verbose: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Package a skill into the bundle format the marketplace serves.
+    Package {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Where to write the .tar.zst.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// Show where skills install, which core is active, and whether it answers.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
     /// Check a skill directory before publishing it.
     Verify {
         /// Directory containing SKILL.md.
@@ -242,6 +275,14 @@ async fn run() -> Result<i32> {
             crypto,
             no_install,
         } => publish::buy(core, &slug, crypto, no_install).await,
+        Commands::New { name, output } => local::new(&name, output.as_deref()).map(|_| 0),
+        Commands::Scan {
+            path,
+            verbose,
+            json,
+        } => local::scan(&path, verbose, json),
+        Commands::Package { path, output } => local::package(&path, output.as_deref()).map(|_| 0),
+        Commands::Doctor { json } => local::doctor(core, json).await.map(|_| 0),
         Commands::Verify { path, json } => publish::verify(&path, json).map(|ok| i32::from(!ok)),
         Commands::Publish {
             path,

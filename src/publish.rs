@@ -86,11 +86,11 @@ pub fn verify(path: &Path, json: bool) -> Result<bool> {
                         problems.push(format!("frontmatter is missing `{key}:`"));
                     }
                 }
-                if let Some(desc) = fm
+                if fm
                     .lines()
-                    .find(|l| l.trim_start().starts_with("description:"))
+                    .any(|l| l.trim_start().starts_with("description:"))
                 {
-                    let text = desc.split_once(':').map(|x| x.1.trim()).unwrap_or("");
+                    let text = block_value(&fm, "description").unwrap_or_default();
                     if text.len() < 20 {
                         problems.push(
                             "`description:` is very short. It is what the model matches on to \
@@ -180,6 +180,45 @@ fn frontmatter(body: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
+/// A frontmatter value, including YAML block scalars.
+///
+/// `description:` is routinely written as a folded block —
+///
+/// ```yaml
+/// description: >-
+///   Flags risky clauses and missing terms, citing clause numbers.
+/// ```
+///
+/// — because a good description is a sentence or two, and nobody writes that on
+/// one line. Reading only the text after the colon sees an empty string there,
+/// which made `verify` report "description is very short" for exactly the skills
+/// that had taken the trouble to write a proper one.
+fn block_value(fm: &str, key: &str) -> Option<String> {
+    let mut lines = fm.lines();
+    let head = lines.find(|l| l.trim_start().starts_with(&format!("{key}:")))?;
+    let inline = head.split_once(':').map(|x| x.1.trim()).unwrap_or("");
+
+    // A plain `key: value`.
+    if !inline.starts_with('>') && !inline.starts_with('|') {
+        return Some(inline.trim_matches('"').trim_matches('\'').to_string());
+    }
+
+    // A block scalar: take the indented continuation lines that follow.
+    let indent = head.len() - head.trim_start().len();
+    let mut out = Vec::new();
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let this_indent = line.len() - line.trim_start().len();
+        if this_indent <= indent {
+            break; // back to sibling keys
+        }
+        out.push(line.trim());
+    }
+    Some(out.join(" "))
+}
+
 fn field(fm: &str, key: &str) -> Option<String> {
     fm.lines()
         .find(|l| l.trim_start().starts_with(&format!("{key}:")))?
@@ -216,6 +255,34 @@ mod tests {
         // An unterminated block is not frontmatter, and must not be treated as
         // if the whole file were metadata.
         assert!(frontmatter("---\nname: X\nbody with no close").is_none());
+    }
+
+    #[test]
+    fn a_folded_description_is_read_not_treated_as_empty() {
+        // The shape every well-written skill uses. Reading only the text after
+        // the colon saw "" here and reported "description is very short" for
+        // exactly the skills that had written a proper one.
+        let fm = "name: X\ndescription: >-\n  Flags risky clauses and missing terms in\n  commercial contracts, citing clause numbers.\nversion: 1.0.0";
+        let d = block_value(fm, "description").unwrap();
+        assert!(d.starts_with("Flags risky clauses"), "got: {d}");
+        assert!(
+            d.contains("citing clause numbers"),
+            "continuation lines must join: {d}"
+        );
+        assert!(!d.contains("version"), "must stop at the next key: {d}");
+
+        // A literal block works the same way.
+        let fm2 = "description: |\n  line one\n  line two\nname: X";
+        assert_eq!(
+            block_value(fm2, "description").unwrap(),
+            "line one line two"
+        );
+
+        // And a plain inline value still works.
+        assert_eq!(
+            block_value("description: short and inline", "description").unwrap(),
+            "short and inline"
+        );
     }
 
     #[test]
