@@ -17,6 +17,7 @@ mod auth;
 mod config;
 mod core;
 mod cores_cmd;
+mod exec;
 mod install;
 mod local;
 mod pins;
@@ -142,6 +143,19 @@ enum Commands {
         slug: String,
         #[arg(long)]
         dir: Option<PathBuf>,
+    },
+    /// Run a skill. Needs a core that executes — a self-hosted kungfu server.
+    Run {
+        /// Skill name as the server knows it.
+        skill: String,
+        /// JSON arguments, e.g. --input '{"text":"hello"}'.
+        #[arg(long, short)]
+        input: Option<String>,
+        /// Read JSON arguments from a file.
+        #[arg(long)]
+        input_file: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
     },
     /// Hold a skill at its installed version.
     Pin {
@@ -301,6 +315,12 @@ async fn run() -> Result<i32> {
             }
         }
         Commands::Uninstall { slug, dir } => install::uninstall(&slug, dir.as_deref()).map(|_| 0),
+        Commands::Run {
+            skill,
+            input,
+            input_file,
+            json,
+        } => exec::run(core, &skill, input.as_deref(), input_file.as_deref(), json).await,
         Commands::Pin { slug, dir } => pins::pin(&slug, dir.as_deref(), true).map(|_| 0),
         Commands::Unpin { slug, dir } => pins::pin(&slug, dir.as_deref(), false).map(|_| 0),
         Commands::Deps { slug, dir, json } => pins::deps(&slug, dir.as_deref(), json).map(|_| 0),

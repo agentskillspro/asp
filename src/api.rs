@@ -348,6 +348,27 @@ impl Client {
         Self::decode(res, "publish").await
     }
 
+    /// Run a skill on a kungfu server.
+    ///
+    /// Only ever reached after `require(Capability::Execute)`, so a core that
+    /// cannot do this has already been turned away with an explanation.
+    pub async fn execute(
+        &self,
+        skill: &str,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, ApiError> {
+        let res = self
+            .req(reqwest::Method::POST, "/v1/skills/execute")
+            .json(&serde_json::json!({
+                "skill_name": skill,
+                "arguments": arguments,
+            }))
+            .send()
+            .await
+            .map_err(|e| ApiError::Other(e.into()))?;
+        Self::decode(res, skill).await
+    }
+
     /// Fetch bytes from an arbitrary (presigned) URL.
     ///
     /// Deliberately does **not** attach the bearer token: the URL already
