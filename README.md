@@ -23,6 +23,7 @@ cargo install claudeskillspro
 claudeskillspro new <name>               scaffold a skill that will actually fire
 claudeskillspro verify [path]            structural check
 claudeskillspro scan [path]              security scan -- runs locally
+claudeskillspro test [path] [--input]    what the model sees; runs it if you ask
 claudeskillspro package [path]           build the .tar.zst bundle
 claudeskillspro doctor                   where things are and whether they answer
 
@@ -39,7 +40,7 @@ claudeskillspro buy <slug> [--crypto]    buy a paid skill (12% off in crypto)
   versions
 claudeskillspro pin <slug> / unpin       hold a skill where it is
 claudeskillspro upgrade [--dry-run]      bring things up to date, skipping pins
-claudeskillspro deps <slug>              what it needs, and what is missing
+claudeskillspro deps <slug>              packages, tools and skills it needs
 
   execution
 claudeskillspro run <skill> --input '{}' run it (needs a self-hosted core)
@@ -76,6 +77,33 @@ Credentials are stored per core, because the two authenticate differently — a
 `cspk_` token for the marketplace, an `X-API-Key` for kungfu. A cloud token is
 never sent to an internal host, and `core add` refuses a credential of the wrong
 type for the server it just probed.
+
+One difference worth knowing about. Installing from the marketplace unpacks a
+packaged bundle byte for byte. Installing from a kungfu server fetches the files
+and **rebuilds SKILL.md**, because the server parses frontmatter away and serves
+the instructions separately. `name`, `description` and `version` come back; other
+frontmatter keys are not in the response and are lost. The skill fires correctly
+either way — but if you need the file preserved exactly, publish it.
+
+## Declaring dependencies
+
+`deps` reports two different things, because the fix differs:
+
+- **runtime** — `python:pandas`, `system:jq`. Found by reading the skill's
+  scripts. These must already exist on the machine.
+- **skills** — other skills to install, declared by you in the frontmatter.
+
+Declare skill dependencies in the mapping form:
+
+```yaml
+dependencies:
+  - name: contract-review
+    version: "^1.0"
+```
+
+Bare strings (`- contract-review`) are read here too, but **a kungfu server will
+refuse to load a skill that uses them** — it deserialises this field into a
+struct. Use the mapping form if the skill will ever live on a self-hosted core.
 
 ## Where skills go
 
