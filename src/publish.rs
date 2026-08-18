@@ -62,6 +62,42 @@ pub async fn buy(core: Option<&str>, slug: &str, crypto: bool, no_install: bool)
 ///
 /// Returns whether the skill passed.
 pub fn verify(path: &Path, json: bool) -> Result<bool> {
+    let problems = problems(path)?;
+    let ok = problems.is_empty();
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "path": path,
+                "ok": ok,
+                "problems": problems,
+            }))?
+        );
+        return Ok(ok);
+    }
+
+    if ok {
+        println!("{}: looks publishable.", path.display());
+        println!(
+            "Run `pruf check {}` for a full quality report.",
+            path.display()
+        );
+    } else {
+        println!("{}: {} problem(s)", path.display(), problems.len());
+        for p in &problems {
+            println!("  - {p}");
+        }
+    }
+    Ok(ok)
+}
+
+/// The structural problems with a skill, without printing anything.
+///
+/// Separate from [`verify`] because `test` needs the answer while producing its
+/// own output — calling the printing version to get a boolean made it emit a
+/// stray JSON blob in the middle of a human-readable report.
+pub fn problems(path: &Path) -> Result<Vec<String>> {
     let mut problems: Vec<String> = Vec::new();
 
     let skill_md = path.join("SKILL.md");
@@ -103,32 +139,7 @@ pub fn verify(path: &Path, json: bool) -> Result<bool> {
         }
     }
 
-    let ok = problems.is_empty();
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "path": path,
-                "ok": ok,
-                "problems": problems,
-            }))?
-        );
-        return Ok(ok);
-    }
-
-    if ok {
-        println!("{}: looks publishable.", path.display());
-        println!(
-            "Run `pruf check {}` for a full quality report.",
-            path.display()
-        );
-    } else {
-        println!("{}: {} problem(s)", path.display(), problems.len());
-        for p in &problems {
-            println!("  - {p}");
-        }
-    }
-    Ok(ok)
+    Ok(problems)
 }
 
 /// Publish a skill to the marketplace.

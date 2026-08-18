@@ -223,6 +223,136 @@ fn slugify(name: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
+/// Show what the model will see, and optionally run the skill.
+///
+/// kungfu's `test` runs WASM snapshot fixtures. This is not that, and does not
+/// pretend to be: Agent Skills are prose, and what decides whether one works is
+/// whether the model picks it up and what it reads when it does. So `test`
+/// renders exactly that — the `name` and `description` the model matches on,
+/// then the instructions — and flags the structural problems that stop a skill
+/// firing at all.
+///
+/// With `--input` and a core that executes, it also runs the thing.
+pub async fn test(core: Option<&str>, path: &Path, input: Option<&str>, json: bool) -> Result<i32> {
+    let skill_md = path.join("SKILL.md");
+    if !skill_md.is_file() {
+        bail!(
+            "no SKILL.md in {} — is that a skill directory?",
+            path.display()
+        );
+    }
+    let body = std::fs::read_to_string(&skill_md)
+        .with_context(|| format!("read {}", skill_md.display()))?;
+
+    let (frontmatter, instructions) = split_skill(&body);
+    let name = fm_field(&frontmatter, "name").unwrap_or_default();
+    let description = fm_field(&frontmatter, "description").unwrap_or_default();
+
+    let structural = crate::publish::problems(path).unwrap_or_default();
+    let structural_ok = structural.is_empty();
+    let scan_result = crate::scan::scan_skill(path)?;
+    let critical = matches!(scan_result.overall_status, SecurityStatus::Critical);
+    let deps = crate::depscan::scan(path);
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "path": path,
+                "name": name,
+                "description": description,
+                "instruction_bytes": instructions.len(),
+                "structurally_ok": structural_ok,
+                "problems": structural,
+                "scan": scan_result.overall_status,
+                "dependencies": deps,
+            }))?
+        );
+    } else {
+        println!("What the model sees when deciding whether to use this skill:");
+        println!();
+        println!("  name         {name}");
+        println!("  description  {description}");
+        println!();
+        if description.len() < 40 {
+            println!("  ^ that is short. This single line is the whole basis for the match —");
+            println!("    if it does not contain the words someone would use when they need");
+            println!("    this skill, it will not fire.");
+            println!();
+        }
+        println!(
+            "Then it reads {} bytes of instructions.",
+            instructions.len()
+        );
+        println!();
+        if structural_ok {
+            println!("  structural   ok");
+        } else {
+            println!("  structural   {} problem(s)", structural.len());
+            for p in &structural {
+                println!("               - {p}");
+            }
+        }
+        println!(
+            "  security     {}",
+            if critical {
+                "CRITICAL — run `scan`"
+            } else {
+                "ok"
+            }
+        );
+        if !deps.is_empty() {
+            println!("  needs        {}", deps.join(", "));
+        }
+    }
+
+    if let Some(raw) = input {
+        println!();
+        println!("Running it…");
+        return crate::exec::run(core, &name, Some(raw), None, json).await;
+    }
+
+    // A skill that cannot fire is a failure; a scan finding is reported by
+    // `scan`'s own exit code, not conflated into this one.
+    Ok(i32::from(!structural_ok))
+}
+
+/// Split a SKILL.md into its frontmatter and the instructions beneath.
+fn split_skill(body: &str) -> (String, String) {
+    match body.strip_prefix("---").and_then(|rest| {
+        rest.find("\n---").map(|end| {
+            (
+                rest[..end].to_string(),
+                rest[end + 4..].trim_start().to_string(),
+            )
+        })
+    }) {
+        Some(pair) => pair,
+        None => (String::new(), body.to_string()),
+    }
+}
+
+fn fm_field(fm: &str, key: &str) -> Option<String> {
+    let mut lines = fm.lines();
+    let head = lines.find(|l| l.trim_start().starts_with(&format!("{key}:")))?;
+    let inline = head.split_once(':').map(|x| x.1.trim()).unwrap_or("");
+    if !inline.starts_with('>') && !inline.starts_with('|') {
+        return Some(inline.trim_matches('"').trim_matches('\'').to_string());
+    }
+    let indent = head.len() - head.trim_start().len();
+    let mut out = Vec::new();
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.len() - line.trim_start().len() <= indent {
+            break;
+        }
+        out.push(line.trim());
+    }
+    Some(out.join(" "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

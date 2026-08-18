@@ -128,6 +128,12 @@ impl Client {
         &self.name
     }
 
+    /// What kind of server this core is. Callers branch on it where the two
+    /// backends genuinely differ, such as fetching a skill's files.
+    pub fn core_kind(&self) -> Kind {
+        self.core.kind
+    }
+
     pub fn core_url(&self) -> &str {
         &self.core.url
     }
@@ -367,6 +373,89 @@ impl Client {
             .await
             .map_err(|e| ApiError::Other(e.into()))?;
         Self::decode(res, skill).await
+    }
+
+    /// Every file of a skill, fetched from a kungfu server.
+    ///
+    /// On-prem there is no packaged bundle to presign — the server holds the
+    /// skill as files, so the CLI reassembles it. One call to
+    /// `/v1/skills/:name` carries the metadata, the instructions and the file
+    /// list together.
+    ///
+    /// # SKILL.md is rebuilt, and the rebuild is lossy
+    ///
+    /// The server parses frontmatter away and serves the instructions separately
+    /// — that is what it wants to hand a model. So the frontmatter is
+    /// reconstructed from the metadata it does expose: `name`, `description` and
+    /// `version`. Any other key the author wrote — `dependencies`, `license`,
+    /// `allowed-tools` — is not in the response and cannot be recovered.
+    ///
+    /// That is a real limitation, not an oversight: the name and description are
+    /// what Claude Code matches on, so the installed skill fires correctly, but a
+    /// round trip through an on-prem core is not byte-identical to the author's
+    /// original. Publishing through the marketplace, which stores the packaged
+    /// bundle verbatim, is.
+    pub async fn kungfu_fetch(&self, slug: &str) -> Result<Vec<(String, String)>, ApiError> {
+        #[derive(Deserialize)]
+        struct FileInfo {
+            path: String,
+        }
+        #[derive(Deserialize)]
+        struct Details {
+            name: String,
+            #[serde(default)]
+            description: String,
+            #[serde(default)]
+            version: String,
+            #[serde(default)]
+            instructions: String,
+            #[serde(default)]
+            files: Vec<FileInfo>,
+        }
+
+        let res = self
+            .req(reqwest::Method::GET, &format!("/v1/skills/{slug}"))
+            .send()
+            .await
+            .map_err(|e| ApiError::Other(e.into()))?;
+        let details: Details = Self::decode(res, slug).await?;
+
+        let mut out = Vec::new();
+
+        let mut fm = String::from("---\n");
+        fm.push_str(&format!("name: {}\n", details.name));
+        if !details.description.is_empty() {
+            fm.push_str(&format!("description: {}\n", details.description));
+        }
+        if !details.version.is_empty() {
+            fm.push_str(&format!("version: {}\n", details.version));
+        }
+        fm.push_str("---\n\n");
+        fm.push_str(&details.instructions);
+        fm.push('\n');
+        out.push(("SKILL.md".to_string(), fm));
+
+        for f in details.files {
+            if f.path == "SKILL.md" {
+                continue; // rebuilt above
+            }
+            let res = self
+                .req(reqwest::Method::GET, "/v1/skills/content")
+                .query(&[("skill", slug), ("path", f.path.as_str())])
+                .send()
+                .await
+                .map_err(|e| ApiError::Other(e.into()))?;
+            if !res.status().is_success() {
+                // One unreadable auxiliary file should not sink the install.
+                continue;
+            }
+            let body = res
+                .text()
+                .await
+                .map_err(|e| ApiError::Other(anyhow!("reading {}: {e}", f.path)))?;
+            out.push((f.path, body));
+        }
+        Ok(out)
     }
 
     /// Fetch bytes from an arbitrary (presigned) URL.

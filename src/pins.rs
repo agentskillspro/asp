@@ -46,49 +46,68 @@ pub fn pin(slug: &str, dir: Option<&Path>, pinned: bool) -> Result<()> {
     Ok(())
 }
 
-/// What a skill depends on, and whether those are present.
+/// What a skill needs, and what is missing.
+///
+/// Two kinds, kept apart because the fix differs: `skill:` entries are other
+/// skills to install, `python:` and `system:` entries are things that must exist
+/// on the machine before the skill's scripts will run.
 pub fn deps(slug: &str, dir: Option<&Path>, json: bool) -> Result<()> {
     let root = skills_dir::resolve(dir)?;
     let target = root.join(slug);
-    let Some(receipt) = skills_dir::read_receipt(&target) else {
-        bail!("`{slug}` is not installed by claudeskillspro");
-    };
+    if !target.is_dir() {
+        bail!("`{slug}` is not installed");
+    }
 
-    let missing: Vec<&String> = receipt
-        .dependencies
+    // Prefer a fresh scan over the receipt: the receipt records what was true at
+    // install time, and someone editing a skill in place should see the change.
+    let all = crate::depscan::scan(&target);
+
+    let skills: Vec<&str> = all
         .iter()
-        .filter(|d| !root.join(d).is_dir())
+        .filter_map(|d| d.strip_prefix("skill:"))
         .collect();
+    let runtime: Vec<&String> = all.iter().filter(|d| !d.starts_with("skill:")).collect();
+    let missing: Vec<&&str> = skills.iter().filter(|s| !root.join(s).is_dir()).collect();
 
     if json {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "slug": slug,
-                "dependencies": receipt.dependencies,
-                "missing": missing,
+                "skills": skills,
+                "runtime": runtime,
+                "missing_skills": missing,
             }))?
         );
         return Ok(());
     }
 
-    if receipt.dependencies.is_empty() {
-        println!("`{slug}` declares no dependencies.");
+    if all.is_empty() {
+        println!("`{slug}` needs nothing beyond Claude Code itself.");
         return Ok(());
     }
-    for d in &receipt.dependencies {
-        let present = root.join(d).is_dir();
-        println!("  {d}{}", if present { "" } else { "   (missing)" });
+
+    if !skills.is_empty() {
+        println!("skills");
+        for s in &skills {
+            let present = root.join(s).is_dir();
+            println!("  {s}{}", if present { "" } else { "   (not installed)" });
+        }
+    }
+    if !runtime.is_empty() {
+        if !skills.is_empty() {
+            println!();
+        }
+        println!("runtime  (must already be on this machine)");
+        for d in &runtime {
+            println!("  {d}");
+        }
     }
     if !missing.is_empty() {
         println!();
         println!(
-            "Install the missing ones:  claudeskillspro install {}",
-            missing
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join(" ")
+            "Install the missing skills:  claudeskillspro install {}",
+            missing.iter().map(|s| **s).collect::<Vec<_>>().join(" ")
         );
     }
     Ok(())

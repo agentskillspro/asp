@@ -9,6 +9,7 @@ use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
 use crate::api::{ApiError, Client};
+use crate::core::Kind;
 use crate::skills_dir::{self, Receipt, RECEIPT};
 
 /// Exit code for "you need to buy this first".
@@ -54,6 +55,45 @@ pub async fn install(
         }
     }
 
+    // On-prem there is no packaged bundle: the server holds the skill as files,
+    // so fetch them directly. Same command, same destination, same receipt --
+    // only the transport differs.
+    if client.core_kind() == Kind::Kungfu {
+        let files = client.kungfu_fetch(slug).await?;
+        if !files.iter().any(|(p, _)| p == "SKILL.md") {
+            bail!("`{slug}` has no SKILL.md on that server — refusing to install it");
+        }
+        let version = client
+            .skill(slug)
+            .await
+            .map(|s| s.version)
+            .unwrap_or_else(|_| "unknown".into());
+        return finish_install(
+            slug,
+            &target_root,
+            &target,
+            &version,
+            None,
+            client.core_name(),
+            |staging| {
+                for (rel, body) in &files {
+                    let dest = staging.join(rel);
+                    // The server returns paths from its own tree; a `..` in one
+                    // must not write outside the staging directory.
+                    if rel.starts_with('/') || rel.split('/').any(|c| c == "..") {
+                        bail!("server returned an unsafe path: {rel}");
+                    }
+                    if let Some(parent) = dest.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(&dest, body)
+                        .with_context(|| format!("write {}", dest.display()))?;
+                }
+                Ok(())
+            },
+        );
+    }
+
     let download = match client.download(slug).await {
         Ok(d) => d,
         Err(ApiError::PaymentRequired(_)) => {
@@ -97,38 +137,66 @@ pub async fn install(
 
     let version = download.version.clone().unwrap_or_else(|| "unknown".into());
 
-    // Unpack into a staging directory next door, then swap. A half-extracted
-    // skill left behind by an interrupted download is worse than no skill:
-    // Claude Code would load it and behave unpredictably.
+    finish_install(
+        slug,
+        &target_root,
+        &target,
+        &version,
+        download.sha256.clone(),
+        client.core_name(),
+        |staging| unpack(&bytes, staging),
+    )
+}
+
+/// Stage, record and swap — the half of installing that is the same whichever
+/// core the files came from.
+///
+/// `populate` writes the skill into a staging directory next door; only once it
+/// has succeeded, and only once a SKILL.md is confirmed present, is anything
+/// moved into place. A half-written skill left behind by an interrupted install
+/// is worse than no skill at all: Claude Code would load it and act on it.
+fn finish_install(
+    slug: &str,
+    target_root: &Path,
+    target: &Path,
+    version: &str,
+    sha256: Option<String>,
+    core_name: &str,
+    populate: impl FnOnce(&Path) -> Result<()>,
+) -> Result<i32> {
     let staging = target_root.join(format!(".{slug}.incoming"));
     if staging.exists() {
         std::fs::remove_dir_all(&staging).ok();
     }
     std::fs::create_dir_all(&staging).with_context(|| format!("create {}", staging.display()))?;
 
-    if let Err(e) = unpack(&bytes, &staging) {
+    if let Err(e) = populate(&staging) {
         std::fs::remove_dir_all(&staging).ok();
         return Err(e);
     }
 
     if !staging.join("SKILL.md").is_file() {
         std::fs::remove_dir_all(&staging).ok();
-        bail!("the bundle for `{slug}` contains no SKILL.md — refusing to install it");
+        bail!("`{slug}` arrived with no SKILL.md — refusing to install it");
     }
+
+    // Dependencies are read from the skill we just fetched, so `deps` has
+    // something real to report rather than an empty list nothing populates.
+    let dependencies = crate::depscan::scan(&staging);
 
     // Preserve a pin across a reinstall: someone who pinned a skill and then ran
     // `install --force` still means it to be held.
-    let was_pinned = skills_dir::read_receipt(&target)
+    let was_pinned = skills_dir::read_receipt(target)
         .map(|r| r.pinned)
         .unwrap_or(false);
     let receipt = Receipt {
         slug: slug.to_string(),
-        version: version.clone(),
+        version: version.to_string(),
         installed_at: now_rfc3339(),
-        sha256: download.sha256.clone(),
+        sha256,
         pinned: was_pinned,
-        dependencies: Vec::new(),
-        core: Some(client.core_name().to_string()),
+        dependencies,
+        core: Some(core_name.to_string()),
     };
     std::fs::write(
         staging.join(RECEIPT),
@@ -137,15 +205,9 @@ pub async fn install(
     .context("write install receipt")?;
 
     if target.exists() {
-        if !force && skills_dir::read_receipt(&target).map(|r| r.version) == Some(version.clone()) {
-            std::fs::remove_dir_all(&staging).ok();
-            println!("`{slug}` {version} is already installed.");
-            return Ok(0);
-        }
-        std::fs::remove_dir_all(&target)
-            .with_context(|| format!("replace {}", target.display()))?;
+        std::fs::remove_dir_all(target).with_context(|| format!("replace {}", target.display()))?;
     }
-    std::fs::rename(&staging, &target)
+    std::fs::rename(&staging, target)
         .with_context(|| format!("move into place: {}", target.display()))?;
 
     println!("Installed `{slug}` {version} -> {}", target.display());

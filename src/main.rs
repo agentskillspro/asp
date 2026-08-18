@@ -17,6 +17,7 @@ mod auth;
 mod config;
 mod core;
 mod cores_cmd;
+mod depscan;
 mod exec;
 mod install;
 mod local;
@@ -215,6 +216,16 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Show what the model sees, and optionally run the skill.
+    Test {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Run it with these JSON arguments (needs a core that executes).
+        #[arg(long, short)]
+        input: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Package a skill into the bundle format the marketplace serves.
     Package {
         #[arg(default_value = ".")]
@@ -338,6 +349,9 @@ async fn run() -> Result<i32> {
             verbose,
             json,
         } => local::scan(&path, verbose, json),
+        Commands::Test { path, input, json } => {
+            local::test(core, &path, input.as_deref(), json).await
+        }
         Commands::Package { path, output } => local::package(&path, output.as_deref()).map(|_| 0),
         Commands::Doctor { json } => local::doctor(core, json).await.map(|_| 0),
         Commands::Verify { path, json } => publish::verify(&path, json).map(|ok| i32::from(!ok)),
