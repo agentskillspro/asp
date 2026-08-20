@@ -67,6 +67,13 @@ pub enum ApiError {
     /// No credential, or a rejected one.
     #[error("not signed in — run `claudeskillspro login`")]
     Unauthorized,
+    /// Signed in, but this workspace is not allowed to do it.
+    ///
+    /// Distinct from [`ApiError::Unauthorized`] because the remedies have nothing
+    /// in common. Telling someone to sign in when they already are sends them
+    /// round a loop that cannot end: the credential is fine, the plan is not.
+    #[error("{0}")]
+    Forbidden(String),
     /// No such skill.
     #[error("no skill called `{0}`")]
     NotFound(String),
@@ -199,7 +206,12 @@ impl Client {
         }
         let body = res.text().await.unwrap_or_default();
         Err(match status.as_u16() {
-            401 | 403 => ApiError::Unauthorized,
+            401 => ApiError::Unauthorized,
+            403 => ApiError::Forbidden(format!(
+                "this workspace is not allowed to {what}. \
+                 The credential is valid — the plan does not include it. \
+                 See https://console.claudeskillspro.com/billing"
+            )),
             402 => ApiError::PaymentRequired(what.to_string()),
             404 => ApiError::NotFound(what.to_string()),
             501 => {

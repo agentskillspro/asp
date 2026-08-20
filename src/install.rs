@@ -113,6 +113,12 @@ pub async fn install(
             eprintln!("`{slug}` needs an account. Run `claudeskillspro login` first.");
             return Ok(EXIT_PAYMENT_REQUIRED);
         }
+        // Signed in, but the workspace may not have it. Suggesting sign-in here
+        // would send someone round a loop their credential was never the cause of.
+        Err(ApiError::Forbidden(msg)) => {
+            eprintln!("{msg}");
+            return Ok(EXIT_PAYMENT_REQUIRED);
+        }
         Err(e) => return Err(e.into()),
     };
 

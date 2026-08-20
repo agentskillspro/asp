@@ -31,6 +31,7 @@ pub async fn buy(core: Option<&str>, slug: &str, crypto: bool, no_install: bool)
     let res = match client.purchase(slug, crypto).await {
         Ok(r) => r,
         Err(ApiError::Unauthorized) => bail!("not signed in — run `claudeskillspro login`"),
+        Err(ApiError::Forbidden(msg)) => bail!("{msg}"),
         Err(e) => return Err(e.into()),
     };
 
@@ -163,11 +164,15 @@ pub async fn publish(
 
     let body = std::fs::read_to_string(path.join("SKILL.md"))?;
     let fm = frontmatter(&body).unwrap_or_default();
-    let name = field(&fm, "name").unwrap_or_else(|| "untitled".into());
-    let description = field(&fm, "description").unwrap_or_default();
+    // block_value, NOT a plain read of the text after the colon. A scaffolded
+    // skill writes `description: >-` with the sentences indented underneath, so
+    // the naive reader published the literal string ">-" as the marketplace
+    // description — on exactly the skills that came from `claudeskillspro new`.
+    let name = block_value(&fm, "name").unwrap_or_else(|| "untitled".into());
+    let description = block_value(&fm, "description").unwrap_or_default();
     let slug = slugify(&name);
 
-    let res = client
+    let res = match client
         .publish(serde_json::json!({
             "slug": slug,
             "name": name,
@@ -175,7 +180,20 @@ pub async fn publish(
             "price_cents": price_cents,
             "private": private,
         }))
-        .await?;
+        .await
+    {
+        Ok(r) => r,
+        // 402 on publish does NOT mean "buy this skill" — it means the workspace
+        // has no connected publisher account to be paid through. The generic
+        // PaymentRequired text renders the operation name as a slug and tells the
+        // publisher to purchase something called `publish`.
+        Err(ApiError::PaymentRequired(_)) => bail!(
+            "this workspace has no connected publisher account yet, so there is \
+             nowhere to pay out to.\n\n    Connect one at https://console.claudeskillspro.com/publisher"
+        ),
+        Err(ApiError::Forbidden(msg)) => bail!("{msg}"),
+        Err(e) => return Err(e.into()),
+    };
 
     println!("Published `{slug}`.");
     if let Some(id) = res["listing_id"].as_str() {
@@ -204,7 +222,7 @@ fn frontmatter(body: &str) -> Option<String> {
 /// one line. Reading only the text after the colon sees an empty string there,
 /// which made `verify` report "description is very short" for exactly the skills
 /// that had taken the trouble to write a proper one.
-fn block_value(fm: &str, key: &str) -> Option<String> {
+pub(crate) fn block_value(fm: &str, key: &str) -> Option<String> {
     let mut lines = fm.lines();
     let head = lines.find(|l| l.trim_start().starts_with(&format!("{key}:")))?;
     let inline = head.split_once(':').map(|x| x.1.trim()).unwrap_or("");
@@ -228,13 +246,6 @@ fn block_value(fm: &str, key: &str) -> Option<String> {
         out.push(line.trim());
     }
     Some(out.join(" "))
-}
-
-fn field(fm: &str, key: &str) -> Option<String> {
-    fm.lines()
-        .find(|l| l.trim_start().starts_with(&format!("{key}:")))?
-        .split_once(':')
-        .map(|(_, v)| v.trim().trim_matches('"').trim_matches('\'').to_string())
 }
 
 fn slugify(name: &str) -> String {
@@ -299,9 +310,9 @@ mod tests {
     #[test]
     fn fields_are_read_and_unquoted() {
         let fm = "name: \"Contract Review\"\ndescription: 'Flags risk'";
-        assert_eq!(field(fm, "name").as_deref(), Some("Contract Review"));
-        assert_eq!(field(fm, "description").as_deref(), Some("Flags risk"));
-        assert_eq!(field(fm, "missing"), None);
+        assert_eq!(block_value(fm, "name").as_deref(), Some("Contract Review"));
+        assert_eq!(block_value(fm, "description").as_deref(), Some("Flags risk"));
+        assert_eq!(block_value(fm, "missing"), None);
     }
 
     #[test]
@@ -333,5 +344,19 @@ mod tests {
         )
         .unwrap();
         assert!(verify(tmp.path(), true).unwrap());
+    }
+
+
+    /// The exact shape `claudeskillspro new` scaffolds. Publishing it used to put
+    /// the literal string ">-" into the marketplace as the description — so the
+    /// skills most likely to be a first publish were the ones that broke.
+    #[test]
+    fn a_scaffolded_folded_description_publishes_as_prose() {
+        let fm = "\nname: my-test-skill\ndescription: >-\n  REPLACE ME. Describe exactly when this skill applies, in one or two\n  sentences, using the words someone would actually use.\nversion: 0.1.0";
+        let d = block_value(fm, "description").unwrap();
+        assert!(!d.starts_with('>'), "the block marker leaked into the value: {d:?}");
+        assert!(d.starts_with("REPLACE ME."), "{d:?}");
+        assert!(d.ends_with("would actually use."), "{d:?}");
+        assert_eq!(block_value(fm, "name").as_deref(), Some("my-test-skill"));
     }
 }

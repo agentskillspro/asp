@@ -73,11 +73,34 @@ pub fn new(name: &str, output: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Security-scan a skill directory.
-pub fn scan(path: &Path, verbose: bool, json: bool) -> Result<i32> {
-    if !path.exists() {
-        bail!("{} does not exist", path.display());
+/// Resolve a skill argument that may be a path OR the slug of an installed skill.
+///
+/// `install`, `show`, `deps`, `pin` and `uninstall` all take a slug, while `scan`,
+/// `test` and `package` take a directory — so the obvious next command after
+/// installing something, `scan <slug>`, failed with "does not exist" and no hint
+/// that the skill was sitting in ~/.claude/skills all along. A path always wins,
+/// so a directory that happens to share a name with an installed skill still
+/// behaves as a path.
+fn resolve_skill_arg(path: &Path) -> Result<PathBuf> {
+    if path.exists() {
+        return Ok(path.to_path_buf());
     }
+    // Only a bare name can be a slug; anything with a separator was meant as a path.
+    let bare = path.components().count() == 1;
+    if bare {
+        if let Ok(root) = skills_dir::resolve(None) {
+            let installed = root.join(path);
+            if installed.join("SKILL.md").is_file() {
+                return Ok(installed);
+            }
+        }
+    }
+    bail!("{} does not exist, and no skill by that name is installed", path.display())
+}
+
+/// Security-scan a skill directory, or an installed skill by name.
+pub fn scan(path: &Path, verbose: bool, json: bool) -> Result<i32> {
+    let path = &resolve_skill_arg(path)?;
     let result = scan::scan_skill(path)?;
 
     if json {
@@ -234,6 +257,7 @@ fn slugify(name: &str) -> String {
 ///
 /// With `--input` and a core that executes, it also runs the thing.
 pub async fn test(core: Option<&str>, path: &Path, input: Option<&str>, json: bool) -> Result<i32> {
+    let path = &resolve_skill_arg(path)?;
     let skill_md = path.join("SKILL.md");
     if !skill_md.is_file() {
         bail!(
@@ -332,25 +356,14 @@ fn split_skill(body: &str) -> (String, String) {
     }
 }
 
+/// Read a frontmatter value, folded block scalars included.
+///
+/// One implementation, in `publish`. There were three copies of this parser, and
+/// the differences between them were not deliberate: two handled `description: >-`
+/// and the third did not, which is how the literal string ">-" reached the
+/// marketplace as a skill's description.
 fn fm_field(fm: &str, key: &str) -> Option<String> {
-    let mut lines = fm.lines();
-    let head = lines.find(|l| l.trim_start().starts_with(&format!("{key}:")))?;
-    let inline = head.split_once(':').map(|x| x.1.trim()).unwrap_or("");
-    if !inline.starts_with('>') && !inline.starts_with('|') {
-        return Some(inline.trim_matches('"').trim_matches('\'').to_string());
-    }
-    let indent = head.len() - head.trim_start().len();
-    let mut out = Vec::new();
-    for line in lines {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if line.len() - line.trim_start().len() <= indent {
-            break;
-        }
-        out.push(line.trim());
-    }
-    Some(out.join(" "))
+    crate::publish::block_value(fm, key)
 }
 
 #[cfg(test)]
@@ -425,5 +438,36 @@ mod tests {
             !result.issues.is_empty(),
             "a zero-width character should be reported"
         );
+    }
+
+
+    /// A real path always wins over a slug of the same name. Otherwise `scan foo`
+    /// run beside a directory called `foo` would silently scan an installed skill
+    /// somewhere else, which is the wrong answer given confidently.
+    #[test]
+    fn a_path_that_exists_is_used_as_a_path() {
+        let dir = std::env::temp_dir().join(format!("csp-arg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let got = resolve_skill_arg(&dir).unwrap();
+        assert_eq!(got, dir);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Anything with a separator was meant as a path, so it must not be reinterpreted
+    /// as a skill name — the error should talk about the path the user typed.
+    #[test]
+    fn a_missing_path_with_separators_is_not_treated_as_a_slug() {
+        let err = resolve_skill_arg(Path::new("some/where/seo-content-brief")).unwrap_err();
+        assert!(err.to_string().contains("some/where/seo-content-brief"), "{err}");
+    }
+
+    /// The error has to mention BOTH readings, because the user meant one of them
+    /// and cannot tell from "does not exist" which one the CLI tried.
+    #[test]
+    fn the_error_names_both_readings() {
+        let err = resolve_skill_arg(Path::new("definitely-not-here")).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("does not exist"), "{msg}");
+        assert!(msg.contains("no skill by that name is installed"), "{msg}");
     }
 }
