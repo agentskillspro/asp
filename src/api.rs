@@ -67,6 +67,13 @@ pub enum ApiError {
     /// No credential, or a rejected one.
     #[error("not signed in — run `claudeskillspro login`")]
     Unauthorized,
+    /// The name is already taken.
+    ///
+    /// Its own variant because the fix is "pick another name", which no other
+    /// error here suggests. It arrived as a 402 until the server learned to tell
+    /// a name collision from a missing payout account.
+    #[error("{0}")]
+    Conflict(String),
     /// Signed in, but this workspace is not allowed to do it.
     ///
     /// Distinct from [`ApiError::Unauthorized`] because the remedies have nothing
@@ -213,6 +220,7 @@ impl Client {
                  See https://console.claudeskillspro.com/billing"
             )),
             402 => ApiError::PaymentRequired(what.to_string()),
+            409 => ApiError::Conflict(format!("`{what}` is already taken on this server")),
             404 => ApiError::NotFound(what.to_string()),
             501 => {
                 ApiError::NotImplemented(format!("the server has not enabled this yet ({what})"))
