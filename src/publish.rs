@@ -167,6 +167,20 @@ pub async fn publish(
         bail!("refusing to publish: fix the problems above first");
     }
 
+    // Scan before the listing exists, not just before the bundle is accepted.
+    // The server scans too and is the authority, but it does so at bundle-confirm
+    // — by which point the listing row has been created, so a refusal there
+    // leaves a marketplace entry whose install can never work. Catching it here
+    // means the common case never gets that far.
+    let report = crate::scan::scan_skill(path)?;
+    if report.overall_status == crate::scan::SecurityStatus::Critical {
+        crate::scan::print_scan_result(&report, false);
+        bail!(
+            "refusing to publish: the security scan found critical issues.\n\n    \
+             The server rejects these too, so fix them rather than retrying."
+        );
+    }
+
     let body = std::fs::read_to_string(path.join("SKILL.md"))?;
     let fm = frontmatter(&body).unwrap_or_default();
     // block_value, NOT a plain read of the text after the colon. A scaffolded
@@ -203,6 +217,57 @@ pub async fn publish(
     println!("Published `{slug}`.");
     if let Some(id) = res["listing_id"].as_str() {
         println!("listing: {id}");
+    }
+
+    // A listing with no bundle is a marketplace row whose install command always
+    // fails, so publishing is not finished until the bytes are up and the server
+    // has hashed them.
+    upload_bundle(&client, &slug, path).await?;
+    Ok(())
+}
+
+/// Package the skill, upload it, and have the server verify what landed.
+///
+/// The digest recorded is the one the SERVER computes from the object in the
+/// bucket, not one we claim here — that is what every future `install` checks
+/// against, so it has to describe the bytes rather than the uploader.
+async fn upload_bundle(client: &Client, slug: &str, path: &Path) -> Result<()> {
+    let bundle = crate::local::build_bundle(path)?;
+    println!("Uploading the bundle ({} bytes)…", bundle.len());
+
+    let target = match client.bundle_upload_url(slug).await {
+        Ok(t) => t,
+        Err(ApiError::NotImplemented(msg)) => {
+            // No object storage configured. The listing exists and is otherwise
+            // fine; say what is missing rather than reporting a clean publish.
+            eprintln!("warning: the server cannot accept bundles yet ({msg}).");
+            eprintln!("         `{slug}` is listed but not installable.");
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let url = target["upload_url"]
+        .as_str()
+        .context("the server did not return an upload URL")?;
+
+    client.put_bundle(url, bundle).await?;
+
+    let confirmed = client.confirm_bundle(slug).await.map_err(|e| match e {
+        // The scanner rejected it. This is the one refusal an author can fix by
+        // editing the skill, so it must not read like a server fault.
+        ApiError::Other(inner) if inner.to_string().contains("422") => anyhow::anyhow!(
+            "the bundle was refused by the security scan.\n\n    \
+             Run `claudeskillspro scan {path}` to see what was flagged.",
+            path = path.display()
+        ),
+        other => other.into(),
+    })?;
+
+    if let Some(sha) = confirmed["sha256"].as_str() {
+        println!("Bundle verified: sha256 {}…{}", &sha[..8], &sha[sha.len() - 8..]);
+    }
+    if let Some(scan) = confirmed["scan"].as_str() {
+        println!("Security scan: {scan}");
     }
     Ok(())
 }

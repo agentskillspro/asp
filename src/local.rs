@@ -118,6 +118,27 @@ pub fn scan(path: &Path, verbose: bool, json: bool) -> Result<i32> {
     })
 }
 
+/// Build the `.tar.zst` a skill is distributed as.
+///
+/// Shared by `package` (writes it to disk) and `publish` (uploads it), so what
+/// an author inspects locally is byte-for-byte what the marketplace serves.
+///
+/// Contents sit at the archive root, not under a directory named after the
+/// skill: `install` unpacks into a directory it has already chosen, and a nested
+/// one would give `~/.claude/skills/<slug>/<slug>/SKILL.md`, which Claude Code
+/// would not load.
+pub fn build_bundle(path: &Path) -> Result<Vec<u8>> {
+    let mut tar = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar);
+        builder
+            .append_dir_all(".", path)
+            .context("add skill files to the archive")?;
+        builder.finish().context("finish the archive")?;
+    }
+    zstd::stream::encode_all(&tar[..], 19).context("compress")
+}
+
 /// Package a skill into the `.tar.zst` the marketplace serves.
 pub fn package(path: &Path, output: Option<&Path>) -> Result<()> {
     let skill_md = path.join("SKILL.md");
@@ -137,20 +158,7 @@ pub fn package(path: &Path, output: Option<&Path>) -> Result<()> {
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from(format!("{name}.tar.zst")));
 
-    let mut tar = Vec::new();
-    {
-        let mut builder = tar::Builder::new(&mut tar);
-        // Contents at the archive root, not under a directory named after the
-        // skill: `install` unpacks into a directory it has already chosen, and a
-        // nested one would give ~/.claude/skills/<slug>/<slug>/SKILL.md, which
-        // Claude Code would not load.
-        builder
-            .append_dir_all(".", path)
-            .context("add skill files to the archive")?;
-        builder.finish().context("finish the archive")?;
-    }
-
-    let compressed = zstd::stream::encode_all(&tar[..], 19).context("compress")?;
+    let compressed = build_bundle(path)?;
     std::fs::write(&out, &compressed).with_context(|| format!("write {}", out.display()))?;
 
     println!("Wrote {} ({} bytes)", out.display(), compressed.len());

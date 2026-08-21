@@ -374,6 +374,50 @@ impl Client {
         Self::decode(res, "publish").await
     }
 
+    /// Ask where to upload a listing's bundle.
+    pub async fn bundle_upload_url(&self, slug: &str) -> Result<serde_json::Value, ApiError> {
+        let res = self
+            .req(reqwest::Method::POST, &format!("/v1/marketplace/listings/{slug}/bundle"))
+            .send()
+            .await
+            .map_err(|e| ApiError::Other(e.into()))?;
+        Self::decode(res, "request a bundle upload URL").await
+    }
+
+    /// PUT the bundle straight at object storage.
+    ///
+    /// Deliberately not through the API: the presigned URL is the grant, and
+    /// streaming megabytes through a scale-to-zero pod to reach the same bucket
+    /// would hold it open for the whole upload. No bearer token is sent — the
+    /// signature IS the authorisation, and forwarding ours to a third-party host
+    /// would leak it.
+    pub async fn put_bundle(&self, url: &str, bytes: Vec<u8>) -> Result<()> {
+        let res = reqwest::Client::new()
+            .put(url)
+            .body(bytes)
+            .send()
+            .await
+            .context("could not reach the bundle store")?;
+        if !res.status().is_success() {
+            let status = res.status();
+            anyhow::bail!("the bundle store refused the upload: {status}");
+        }
+        Ok(())
+    }
+
+    /// Have the server fetch back what was uploaded, scan it and record its hash.
+    pub async fn confirm_bundle(&self, slug: &str) -> Result<serde_json::Value, ApiError> {
+        let res = self
+            .req(
+                reqwest::Method::POST,
+                &format!("/v1/marketplace/listings/{slug}/bundle/confirm"),
+            )
+            .send()
+            .await
+            .map_err(|e| ApiError::Other(e.into()))?;
+        Self::decode(res, "confirm the bundle").await
+    }
+
     /// Run a skill on a kungfu server.
     ///
     /// Only ever reached after `require(Capability::Execute)`, so a core that
