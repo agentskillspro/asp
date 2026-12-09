@@ -113,7 +113,11 @@ pub async fn whoami(core: Option<&str>, json: bool) -> Result<()> {
                 }))?
             );
         } else {
-            println!("core:       {} (kungfu, {})", client.core_name(), client.core_url());
+            println!(
+                "core:       {} (kungfu, {})",
+                client.core_name(),
+                client.core_url()
+            );
             println!(
                 "credential: {}",
                 if signed_in {

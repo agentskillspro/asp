@@ -95,7 +95,10 @@ fn resolve_skill_arg(path: &Path) -> Result<PathBuf> {
             }
         }
     }
-    bail!("{} does not exist, and no skill by that name is installed", path.display())
+    bail!(
+        "{} does not exist, and no skill by that name is installed",
+        path.display()
+    )
 }
 
 /// Security-scan a skill directory, or an installed skill by name.
@@ -448,7 +451,6 @@ mod tests {
         );
     }
 
-
     /// A real path always wins over a slug of the same name. Otherwise `scan foo`
     /// run beside a directory called `foo` would silently scan an installed skill
     /// somewhere else, which is the wrong answer given confidently.
@@ -466,7 +468,10 @@ mod tests {
     #[test]
     fn a_missing_path_with_separators_is_not_treated_as_a_slug() {
         let err = resolve_skill_arg(Path::new("some/where/seo-content-brief")).unwrap_err();
-        assert!(err.to_string().contains("some/where/seo-content-brief"), "{err}");
+        assert!(
+            err.to_string().contains("some/where/seo-content-brief"),
+            "{err}"
+        );
     }
 
     /// The error has to mention BOTH readings, because the user meant one of them

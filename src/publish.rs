@@ -283,7 +283,10 @@ pub async fn publish(
 
     println!(
         "Published `{slug}`{}.",
-        version.as_deref().map(|v| format!(" {v}")).unwrap_or_default()
+        version
+            .as_deref()
+            .map(|v| format!(" {v}"))
+            .unwrap_or_default()
     );
     if let Some(id) = res["listing_id"].as_str() {
         println!("listing: {id}");
@@ -439,7 +442,11 @@ async fn upload_bundle(client: &Client, slug: &str, path: &Path) -> Result<()> {
     })?;
 
     if let Some(sha) = confirmed["sha256"].as_str() {
-        println!("Bundle verified: sha256 {}…{}", &sha[..8], &sha[sha.len() - 8..]);
+        println!(
+            "Bundle verified: sha256 {}…{}",
+            &sha[..8],
+            &sha[sha.len() - 8..]
+        );
     }
     if let Some(scan) = confirmed["scan"].as_str() {
         println!("Security scan: {scan}");
@@ -587,7 +594,10 @@ mod tests {
     fn fields_are_read_and_unquoted() {
         let fm = "name: \"Contract Review\"\ndescription: 'Flags risk'";
         assert_eq!(block_value(fm, "name").as_deref(), Some("Contract Review"));
-        assert_eq!(block_value(fm, "description").as_deref(), Some("Flags risk"));
+        assert_eq!(
+            block_value(fm, "description").as_deref(),
+            Some("Flags risk")
+        );
         assert_eq!(block_value(fm, "missing"), None);
     }
 
@@ -640,7 +650,6 @@ mod tests {
         assert!(verify(tmp.path(), true).unwrap());
     }
 
-
     /// The exact shape `claudeskillspro new` scaffolds. Publishing it used to put
     /// the literal string ">-" into the marketplace as the description — so the
     /// skills most likely to be a first publish were the ones that broke.
@@ -648,7 +657,10 @@ mod tests {
     fn a_scaffolded_folded_description_publishes_as_prose() {
         let fm = "\nname: my-test-skill\ndescription: >-\n  REPLACE ME. Describe exactly when this skill applies, in one or two\n  sentences, using the words someone would actually use.\nversion: 0.1.0";
         let d = block_value(fm, "description").unwrap();
-        assert!(!d.starts_with('>'), "the block marker leaked into the value: {d:?}");
+        assert!(
+            !d.starts_with('>'),
+            "the block marker leaked into the value: {d:?}"
+        );
         assert!(d.starts_with("REPLACE ME."), "{d:?}");
         assert!(d.ends_with("would actually use."), "{d:?}");
         assert_eq!(block_value(fm, "name").as_deref(), Some("my-test-skill"));

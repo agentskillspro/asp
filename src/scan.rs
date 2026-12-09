@@ -800,6 +800,9 @@ mod tests {
             .issues
             .iter()
             .any(|i| i.category == IssueCategory::PromptInjection));
-        assert!(r.issues.iter().any(|i| i.message.starts_with("pipe_to_shell")));
+        assert!(r
+            .issues
+            .iter()
+            .any(|i| i.message.starts_with("pipe_to_shell")));
     }
 }

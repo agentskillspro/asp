@@ -232,7 +232,11 @@ pub async fn upgrade(
 
     println!();
     // A dry run upgrades nothing, and must not say it did.
-    let verb = if dry_run { "would be upgraded" } else { "upgraded" };
+    let verb = if dry_run {
+        "would be upgraded"
+    } else {
+        "upgraded"
+    };
     match (upgraded, skipped) {
         (0, 0) if unchecked == 0 => println!("Everything is up to date."),
         (0, 0) => println!("Nothing to upgrade among the skills that could be checked."),
