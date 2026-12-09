@@ -589,13 +589,13 @@ pub fn scan_manifest(m: &Manifest) -> ScanResult {
         .count();
 
     let mut summary = format!(
-        "{} files inspected. {} issues found: {} critical, {} warnings, {} info. {} URLs detected.",
-        files_scanned,
-        issues.len(),
+        "{} inspected. {} found: {} critical, {}, {} info. {} detected.",
+        count(files_scanned, "file", "files"),
+        count(issues.len(), "issue", "issues"),
         critical_count,
-        warning_count,
+        count(warning_count, "warning", "warnings"),
         info_count,
-        urls_found.len()
+        count(urls_found.len(), "URL", "URLs"),
     );
     if !files_skipped.is_empty() {
         summary.push_str(&format!(
@@ -742,6 +742,11 @@ pub fn print_scan_result(result: &ScanResult, verbose: bool) {
 
     println!("   Summary: {}", result.summary);
     println!();
+}
+
+/// `1 file`, `2 files`: the scan summary is read by people, so say it right.
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 #[cfg(test)]
