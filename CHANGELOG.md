@@ -10,8 +10,8 @@ minor versions may break).
 ### Changed
 
 - **Renamed to AgentSkillsPro.** The binary is now `asp`; the crate and npm
-  package are `agentskillspro` (npm platform packages `@agentskillspro/cli-*`),
-  and the repository is `github.com/agentskillspro/cli`. Release archives are
+  package are `agentskillspro` (npm platform packages `@agentskillspro/asp-*`),
+  and the repository is `github.com/agentskillspro/asp`. Release archives are
   named `asp-<platform>`.
 - Default API is `https://api.agentskillspro.com`; console links point at
   `console.agentskillspro.com`. The user agent is `asp/<version>`.

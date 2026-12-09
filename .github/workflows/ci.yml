@@ -33,7 +33,7 @@ jobs:
         with:
           node-version: '20'
       # `npm install`, not `npm ci`: the lockfile is not committed because the
-      # per-platform @agentskillspro/cli-* packages it would have to pin only
+      # per-platform @agentskillspro/asp-* packages it would have to pin only
       # exist once a release has published them.
       - working-directory: packages/npm/agentskillspro
         run: |

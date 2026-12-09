@@ -4,7 +4,7 @@
   "description": "asp: install, verify and buy Agent Skills from the AgentSkillsPro marketplace.",
   "keywords": ["asp", "agent-skills", "claude", "claude-code", "skills", "skill-md", "cli", "marketplace"],
   "homepage": "https://agentskillspro.com",
-  "repository": { "type": "git", "url": "https://github.com/agentskillspro/cli.git" },
+  "repository": { "type": "git", "url": "https://github.com/agentskillspro/asp.git" },
   "license": "MIT",
   "author": "AgentSkillsPro <contact@agentskillspro.com>",
   "bin": { "asp": "dist/index.js" },
@@ -16,11 +16,11 @@
     "prepublishOnly": "npm run build"
   },
   "optionalDependencies": {
-    "@agentskillspro/cli-linux-x64": "0.1.0",
-    "@agentskillspro/cli-linux-arm64": "0.1.0",
-    "@agentskillspro/cli-darwin-x64": "0.1.0",
-    "@agentskillspro/cli-darwin-arm64": "0.1.0",
-    "@agentskillspro/cli-win32-x64": "0.1.0"
+    "@agentskillspro/asp-linux-x64": "0.1.0",
+    "@agentskillspro/asp-linux-arm64": "0.1.0",
+    "@agentskillspro/asp-darwin-x64": "0.1.0",
+    "@agentskillspro/asp-darwin-arm64": "0.1.0",
+    "@agentskillspro/asp-win32-x64": "0.1.0"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

@@ -22,4 +22,4 @@ updates:
       interval: weekly
     ignore:
       # Published by this repo's release workflow in lockstep with the wrapper.
-      - dependency-name: "@agentskillspro/cli-*"
+      - dependency-name: "@agentskillspro/asp-*"

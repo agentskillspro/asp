@@ -17,7 +17,7 @@ You need Rust 1.82 or newer (the MSRV in `Cargo.toml`). Everything works from a
 plain clone; no private repository or account is needed.
 
 ```bash
-git clone https://github.com/agentskillspro/cli
+git clone https://github.com/agentskillspro/asp
 cd cli
 cargo build            # target/debug/asp
 cargo test

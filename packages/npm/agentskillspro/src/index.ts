@@ -49,7 +49,7 @@ function getBinaryPath(): string {
     process.exit(1);
   }
 
-  const packageName = `@agentskillspro/cli-${platform}-${arch}`;
+  const packageName = `@agentskillspro/asp-${platform}-${arch}`;
   const binaryName = process.platform === "win32" ? "asp.exe" : "asp";
 
   const packagePath = resolvePackage(packageName);

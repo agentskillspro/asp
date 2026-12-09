@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/agentskillspro/cli/blob/main/SECURITY.md
+    url: https://github.com/agentskillspro/asp/blob/main/SECURITY.md
     about: Please report security issues privately, not as a public issue.
   - name: Self-hosted kungfu server issues
     url: https://github.com/agentskillspro/kungfu/issues

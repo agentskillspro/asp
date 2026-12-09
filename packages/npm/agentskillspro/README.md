@@ -9,9 +9,9 @@ npm install -g agentskillspro   # then: asp install contract-review
 ```
 
 This package is a small launcher. The real binary ships in a per-platform
-package (`@agentskillspro/cli-linux-x64`, `-linux-arm64`, `-darwin-x64`,
+package (`@agentskillspro/asp-linux-x64`, `-linux-arm64`, `-darwin-x64`,
 `-darwin-arm64`, `-win32-x64`) that npm installs as an optional dependency.
 On any other platform, build from source with `cargo install agentskillspro`.
 
-Documentation, source and issues: <https://github.com/agentskillspro/cli>.
+Documentation, source and issues: <https://github.com/agentskillspro/asp>.
 MIT licensed.

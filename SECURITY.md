@@ -15,7 +15,7 @@ upgrade before reporting.
 Please **do not** open a public issue, pull request or discussion.
 
 Email **security@agentskillspro.com**, or use GitHub's
-[private vulnerability reporting](https://github.com/agentskillspro/cli/security/advisories/new).
+[private vulnerability reporting](https://github.com/agentskillspro/asp/security/advisories/new).
 Include:
 
 - what you found and its impact,

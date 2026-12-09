@@ -1,6 +1,6 @@
 # asp — the AgentSkillsPro CLI
 
-[![CI](https://github.com/agentskillspro/cli/actions/workflows/ci.yml/badge.svg)](https://github.com/agentskillspro/cli/actions/workflows/ci.yml)
+[![CI](https://github.com/agentskillspro/asp/actions/workflows/ci.yml/badge.svg)](https://github.com/agentskillspro/asp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 `asp` is the command line for [AgentSkillsPro](https://agentskillspro.com), a
@@ -37,12 +37,12 @@ npm install -g agentskillspro    # or run it once with: npx agentskillspro <comm
 ```
 
 **GitHub Releases**: download the archive for your platform from
-[Releases](https://github.com/agentskillspro/cli/releases), check it against the
+[Releases](https://github.com/agentskillspro/asp/releases), check it against the
 `.sha256` file published beside it, and put `asp` on your `PATH`:
 
 ```bash
-curl -LO https://github.com/agentskillspro/cli/releases/latest/download/asp-linux-x86_64.tar.gz
-curl -LO https://github.com/agentskillspro/cli/releases/latest/download/asp-linux-x86_64.tar.gz.sha256
+curl -LO https://github.com/agentskillspro/asp/releases/latest/download/asp-linux-x86_64.tar.gz
+curl -LO https://github.com/agentskillspro/asp/releases/latest/download/asp-linux-x86_64.tar.gz.sha256
 sha256sum -c asp-linux-x86_64.tar.gz.sha256      # macOS: shasum -a 256 -c ...
 tar -xzf asp-linux-x86_64.tar.gz && sudo mv asp /usr/local/bin/
 ```
