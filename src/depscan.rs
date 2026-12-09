@@ -6,7 +6,8 @@
 //! - **Runtime dependencies** — the python packages and command-line tools a
 //!   skill's scripts reach for. Detected by reading the scripts, so every skill
 //!   that ships one has them. This is what kungfu's `detect_dependencies` finds
-//!   (`src/skill.rs`), and the heuristics are ported from there.
+//!   (`src/skill.rs` in <https://github.com/agentskillspro/kungfu>, MIT), and
+//!   the heuristics are ported from there.
 //! - **Skill dependencies** — other skills this one expects to be installed,
 //!   declared as `dependencies:` in the SKILL.md frontmatter. Nothing generates
 //!   these automatically; an author writes them.

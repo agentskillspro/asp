@@ -1,0 +1,30 @@
+{
+  "name": "agentskillspro",
+  "version": "0.1.0",
+  "description": "asp: install, verify and buy Agent Skills from the AgentSkillsPro marketplace.",
+  "keywords": ["asp", "agent-skills", "claude", "claude-code", "skills", "skill-md", "cli", "marketplace"],
+  "homepage": "https://agentskillspro.com",
+  "repository": { "type": "git", "url": "https://github.com/agentskillspro/cli.git" },
+  "license": "MIT",
+  "author": "AgentSkillsPro <contact@agentskillspro.com>",
+  "bin": { "asp": "dist/index.js" },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": ["dist", "README.md"],
+  "scripts": {
+    "build": "tsc",
+    "prepublishOnly": "npm run build"
+  },
+  "optionalDependencies": {
+    "@agentskillspro/cli-linux-x64": "0.1.0",
+    "@agentskillspro/cli-linux-arm64": "0.1.0",
+    "@agentskillspro/cli-darwin-x64": "0.1.0",
+    "@agentskillspro/cli-darwin-arm64": "0.1.0",
+    "@agentskillspro/cli-win32-x64": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.0.0"
+  },
+  "engines": { "node": ">=16" }
+}

@@ -43,25 +43,25 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/claudeskillspro dist/
+          cp target/${{ matrix.target }}/release/asp dist/
           cd dist
-          tar -czf claudeskillspro-${{ matrix.name }}.tar.gz claudeskillspro
-          shasum -a 256 claudeskillspro-${{ matrix.name }}.tar.gz > claudeskillspro-${{ matrix.name }}.tar.gz.sha256
-          rm claudeskillspro
+          tar -czf asp-${{ matrix.name }}.tar.gz asp
+          shasum -a 256 asp-${{ matrix.name }}.tar.gz > asp-${{ matrix.name }}.tar.gz.sha256
+          rm asp
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist -Force
-          Copy-Item target/${{ matrix.target }}/release/claudeskillspro.exe dist/
-          Compress-Archive -Path dist/claudeskillspro.exe -DestinationPath dist/claudeskillspro-${{ matrix.name }}.zip
-          $hash = (Get-FileHash dist/claudeskillspro-${{ matrix.name }}.zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  claudeskillspro-${{ matrix.name }}.zip" | Out-File dist/claudeskillspro-${{ matrix.name }}.zip.sha256 -Encoding ASCII
-          Remove-Item dist/claudeskillspro.exe
+          Copy-Item target/${{ matrix.target }}/release/asp.exe dist/
+          Compress-Archive -Path dist/asp.exe -DestinationPath dist/asp-${{ matrix.name }}.zip
+          $hash = (Get-FileHash dist/asp-${{ matrix.name }}.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  asp-${{ matrix.name }}.zip" | Out-File dist/asp-${{ matrix.name }}.zip.sha256 -Encoding ASCII
+          Remove-Item dist/asp.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: claudeskillspro-${{ matrix.name }}
-          path: dist/claudeskillspro-${{ matrix.name }}.*
+          name: asp-${{ matrix.name }}
+          path: dist/asp-${{ matrix.name }}.*
           retention-days: 1
 
   release:
@@ -131,9 +131,9 @@ jobs:
           )
           for build_name in "${!PLATFORMS[@]}"; do
             IFS=':' read -r npm_platform ext <<< "${PLATFORMS[$build_name]}"
-            pkg_name="@claudeskillspro/cli-${npm_platform}"
+            pkg_name="@agentskillspro/cli-${npm_platform}"
             pkg_dir="packages/npm/cli-${npm_platform}"
-            artifact="artifacts/claudeskillspro-${build_name}.${ext}"
+            artifact="artifacts/asp-${build_name}.${ext}"
 
             test -f "$artifact" || { echo "missing artifact $artifact"; exit 1; }
 
@@ -152,9 +152,9 @@ jobs:
           {
             "name": "${pkg_name}",
             "version": "${VERSION}",
-            "description": "claudeskillspro binary for ${npm_platform}",
+            "description": "asp (AgentSkillsPro CLI) binary for ${npm_platform}",
             "license": "MIT",
-            "repository": { "type": "git", "url": "https://github.com/claudeskillspro/cli.git" },
+            "repository": { "type": "git", "url": "https://github.com/agentskillspro/cli.git" },
             "os": ["${npm_os}"],
             "cpu": ["${npm_arch}"],
             "files": ["bin"]
@@ -167,7 +167,7 @@ jobs:
       - name: Publish the wrapper
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        working-directory: packages/npm/claudeskillspro
+        working-directory: packages/npm/agentskillspro
         run: |
           set -euo pipefail
           VERSION="${{ needs.release.outputs.version }}"
@@ -197,6 +197,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        # `cargo install claudeskillspro` is the fallback the npm launcher tells
+        # `cargo install agentskillspro` is the fallback the npm launcher tells
         # unsupported platforms to use, so this must actually work.
         run: cargo publish

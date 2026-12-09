@@ -15,7 +15,7 @@ pub async fn buy(core: Option<&str>, slug: &str, crypto: bool, no_install: bool)
     // than letting the request 404 somewhere confusing.
     client.require(Capability::Purchase).await?;
     if !client.is_authenticated() {
-        bail!("buying needs an account — run `claudeskillspro login` first");
+        bail!("buying needs an account — run `asp login` first");
     }
 
     let skill = client.skill(slug).await?;
@@ -30,7 +30,7 @@ pub async fn buy(core: Option<&str>, slug: &str, crypto: bool, no_install: bool)
 
     let res = match client.purchase(slug, crypto).await {
         Ok(r) => r,
-        Err(ApiError::Unauthorized(_)) => bail!("not signed in — run `claudeskillspro login`"),
+        Err(ApiError::Unauthorized(_)) => bail!("not signed in — run `asp login`"),
         Err(ApiError::Forbidden(msg)) => bail!("{msg}"),
         // The server answers 409 when the workspace already owns the skill,
         // rather than opening a second checkout for it. That is good news, not
@@ -74,9 +74,7 @@ pub async fn buy(core: Option<&str>, slug: &str, crypto: bool, no_install: bool)
         if let Some(id) = res["purchase_id"].as_str() {
             println!("Purchase {id} is pending.");
         }
-        println!(
-            "`{slug}` unlocks when the payment settles. Then:\n\n    claudeskillspro install {slug}"
-        );
+        println!("`{slug}` unlocks when the payment settles. Then:\n\n    asp install {slug}");
         return Ok(if no_install {
             0
         } else {
@@ -189,7 +187,7 @@ pub async fn publish(
     let mut client = Client::resolve(core)?;
     client.require(Capability::Publish).await?;
     if !client.is_authenticated() {
-        bail!("publishing needs an account — run `claudeskillspro login` first");
+        bail!("publishing needs an account — run `asp login` first");
     }
 
     // Verify before uploading. Publishing something that cannot fire wastes the
@@ -231,7 +229,7 @@ pub async fn publish(
     // block_value, NOT a plain read of the text after the colon. A scaffolded
     // skill writes `description: >-` with the sentences indented underneath, so
     // the naive reader published the literal string ">-" as the marketplace
-    // description — on exactly the skills that came from `claudeskillspro new`.
+    // description — on exactly the skills that came from `asp new`.
     let name = block_value(&fm, "name").unwrap_or_else(|| "untitled".into());
     let description = block_value(&fm, "description").unwrap_or_default();
     let slug = slugify(&name);
@@ -264,11 +262,11 @@ pub async fn publish(
         // publisher to purchase something called `publish`.
         Err(ApiError::PaymentRequired(_)) => bail!(
             "this workspace has no connected publisher account yet, so there is \
-             nowhere to pay out to.\n\n    Connect one at https://console.claudeskillspro.com/publisher"
+             nowhere to pay out to.\n\n    Connect one at https://console.agentskillspro.com/publisher"
         ),
         Err(ApiError::Forbidden(_)) if private => bail!(
             "private listings need the Enterprise plan; this workspace can publish \
-             publicly. See https://console.claudeskillspro.com/billing"
+             publicly. See https://console.agentskillspro.com/billing"
         ),
         Err(ApiError::Forbidden(msg)) => bail!("{msg}"),
         // Said in terms of the slug. The generic Conflict text renders the
@@ -348,7 +346,7 @@ async fn publish_to_kungfu(
         ),
         Err(ApiError::Other(e)) if e.to_string().contains("422") => bail!(
             "`{}` refused the skill on its security scan.\n\n    \
-             Run `claudeskillspro scan {}` to see what was flagged.",
+             Run `asp scan {}` to see what was flagged.",
             client.core_name(),
             path.display()
         ),
@@ -435,7 +433,7 @@ async fn upload_bundle(client: &Client, slug: &str, path: &Path) -> Result<()> {
         // editing the skill, so it must not read like a server fault.
         ApiError::Other(inner) if inner.to_string().contains("422") => anyhow::anyhow!(
             "the bundle was refused by the security scan.\n\n    \
-             Run `claudeskillspro scan {path}` to see what was flagged.",
+             Run `asp scan {path}` to see what was flagged.",
             path = path.display()
         ),
         other => other.into(),
@@ -650,7 +648,7 @@ mod tests {
         assert!(verify(tmp.path(), true).unwrap());
     }
 
-    /// The exact shape `claudeskillspro new` scaffolds. Publishing it used to put
+    /// The exact shape `asp new` scaffolds. Publishing it used to put
     /// the literal string ">-" into the marketplace as the description — so the
     /// skills most likely to be a first publish were the ones that broke.
     #[test]

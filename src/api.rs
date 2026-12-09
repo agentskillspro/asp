@@ -1,6 +1,6 @@
-//! The ClaudeSkillPro API client.
+//! The AgentSkillsPro API client.
 //!
-//! One place that knows how to talk to `api.claudeskillspro.com`, so the command
+//! One place that knows how to talk to `api.agentskillspro.com`, so the command
 //! modules deal in values rather than URLs and status codes.
 //!
 //! Two response shapes get named types rather than `serde_json::Value`, because
@@ -105,7 +105,7 @@ pub struct Client {
 impl Client {
     fn http() -> Result<reqwest::Client> {
         reqwest::Client::builder()
-            .user_agent(concat!("claudeskillspro/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("asp/", env!("CARGO_PKG_VERSION")))
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .context("build HTTP client")
@@ -220,7 +220,7 @@ impl Client {
             403 => ApiError::Forbidden(format!(
                 "this workspace is not allowed to {what}. \
                  The credential is valid — the plan does not include it. \
-                 See https://console.claudeskillspro.com/billing"
+                 See https://console.agentskillspro.com/billing"
             )),
             402 => ApiError::PaymentRequired(what.to_string()),
             409 => ApiError::Conflict(format!("`{what}` is already taken on this server")),
@@ -612,9 +612,7 @@ impl Client {
             // 428 pending, 429 slow down — both mean keep waiting.
             428 | 429 => Ok(None),
             403 => Err(anyhow!("sign-in was rejected in the browser")),
-            410 => Err(anyhow!(
-                "that sign-in expired — run `claudeskillspro login` again"
-            )),
+            410 => Err(anyhow!("that sign-in expired — run `asp login` again")),
             s => Err(anyhow!("unexpected {s} while waiting for approval")),
         }
     }

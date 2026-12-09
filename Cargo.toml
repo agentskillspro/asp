@@ -1,18 +1,21 @@
 [package]
-name = "claudeskillspro"
+name = "agentskillspro"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
 license = "MIT"
-description = "Install, verify and buy Claude Agent Skills from the ClaudeSkillPro marketplace."
-homepage = "https://www.claudeskillspro.com"
-repository = "https://github.com/claudeskillspro/cli"
+description = "asp: install, verify and buy Agent Skills from the AgentSkillsPro marketplace."
+homepage = "https://agentskillspro.com"
+repository = "https://github.com/agentskillspro/cli"
 readme = "README.md"
-keywords = ["claude", "skills", "agent", "cli", "marketplace"]
+keywords = ["agent-skills", "claude", "skills", "cli", "marketplace"]
 categories = ["command-line-utilities", "development-tools"]
+# The crate is the Rust source; CI, the npm launcher and the maintainer-only e2e
+# harness have no business in it.
+exclude = [".github/", "packages/", "tests/e2e/"]
 
 [[bin]]
-name = "claudeskillspro"
+name = "asp"
 path = "src/main.rs"
 
 [dependencies]

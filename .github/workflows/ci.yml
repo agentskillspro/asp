@@ -21,7 +21,7 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       # The npm launcher tells unsupported platforms to `cargo install
-      # claudeskillspro`, so a broken package manifest must fail here rather
+      # agentskillspro`, so a broken package manifest must fail here rather
       # than at release time.
       - run: cargo publish --dry-run
 
@@ -32,8 +32,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - working-directory: packages/npm/claudeskillspro
+      # `npm install`, not `npm ci`: the lockfile is not committed because the
+      # per-platform @agentskillspro/cli-* packages it would have to pin only
+      # exist once a release has published them.
+      - working-directory: packages/npm/agentskillspro
         run: |
-          npm install
+          npm install --no-audit --no-fund
           npm run build
           test -f dist/index.js
+          npm pack --dry-run

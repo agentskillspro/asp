@@ -2,7 +2,7 @@
 //!
 //! Login is the device-code flow: this process shows a short code, the user
 //! approves it in a browser wherever they have one, and we poll until a machine
-//! key comes back. See `csp_auth::device` on the API side for why the handoff is
+//! key comes back. See `asp_auth::device` on the API side for why the handoff is
 //! split that way.
 
 use anyhow::{bail, Context, Result};
@@ -134,7 +134,7 @@ pub async fn whoami(core: Option<&str>, json: bool) -> Result<()> {
         if json {
             println!("{}", serde_json::json!({ "signed_in": false }));
         } else {
-            println!("Not signed in. Run `claudeskillspro login`.");
+            println!("Not signed in. Run `asp login`.");
         }
         return Ok(());
     }

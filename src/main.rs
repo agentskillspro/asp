@@ -1,4 +1,4 @@
-//! `claudeskillspro` — the ClaudeSkillPro command line.
+//! `asp` — the AgentSkillsPro command line.
 //!
 //! Find a skill, install it where Claude Code will load it, buy it if it is paid.
 //!
@@ -29,18 +29,18 @@ mod skills_dir;
 
 #[derive(Parser)]
 #[command(
-    name = "claudeskillspro",
+    name = "asp",
     version,
-    about = "Install, verify and buy Claude Agent Skills.",
-    long_about = "Install, verify and buy Claude Agent Skills from the ClaudeSkillPro \
+    about = "Install, verify and buy Agent Skills.",
+    long_about = "Install, verify and buy Agent Skills from the AgentSkillsPro \
                   marketplace.\n\nSkills install into ~/.claude/skills/ (or ./.claude/skills \
                   when that exists), which is where Claude Code loads them from."
 )]
 struct Cli {
-    /// Which backend to talk to — a profile from `claudeskillspro core list`.
+    /// Which backend to talk to — a profile from `asp core list`.
     ///
     /// Defaults to the selected core, or the public marketplace.
-    #[arg(long, global = true, value_name = "NAME", env = "CSP_CORE")]
+    #[arg(long, global = true, value_name = "NAME", env = "ASP_CORE")]
     core: Option<String>,
 
     #[command(subcommand)]
@@ -58,12 +58,12 @@ enum CoreCmd {
     Add {
         /// Profile name, e.g. `work`.
         name: String,
-        /// Base URL of a ClaudeSkillPro API or a kungfu server.
+        /// Base URL of an AgentSkillsPro API or a kungfu server.
         url: String,
         /// `X-API-Key` for a kungfu server.
         #[arg(long)]
         api_key: Option<String>,
-        /// `cspk_` token for a ClaudeSkillPro API.
+        /// `aspk_` token for an AgentSkillsPro API.
         #[arg(long)]
         token: Option<String>,
     },
@@ -80,11 +80,11 @@ enum Commands {
         #[command(subcommand)]
         command: CoreCmd,
     },
-    /// Sign in to ClaudeSkillPro.
+    /// Sign in to AgentSkillsPro.
     Login {
         /// Use an API key instead of the browser flow. For CI, where there is
         /// no browser to approve in.
-        #[arg(long, value_name = "cspk_...", env = "CSP_API_KEY")]
+        #[arg(long, value_name = "aspk_...", env = "ASP_API_KEY")]
         with_key: Option<String>,
         /// Print the plain approval URL without the code embedded.
         #[arg(long)]
@@ -104,7 +104,7 @@ enum Commands {
         /// Restrict to an industry vertical (legal, finance, healthcare…).
         #[arg(long)]
         vertical: Option<String>,
-        /// Only skills carrying a CSP Verified seal.
+        /// Only skills carrying an ASP Verified seal.
         #[arg(long)]
         verified: bool,
         #[arg(long, default_value_t = 20)]

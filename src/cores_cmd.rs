@@ -12,7 +12,7 @@ pub fn list(json: bool) -> Result<()> {
 
     if json {
         // Never the credentials themselves. `--json` output is made to be piped
-        // into scripts and CI logs, and this used to print every stored cspk_
+        // into scripts and CI logs, and this used to print every stored aspk_
         // token and kungfu API key in the clear. Say whether one is held instead.
         let redacted: serde_json::Map<String, serde_json::Value> = cores
             .profiles
@@ -40,7 +40,7 @@ pub fn list(json: bool) -> Result<()> {
     for (name, core) in &cores.profiles {
         let marker = if *name == current { "*" } else { " " };
         let kind = match core.kind {
-            Kind::ClaudeSkillPro => "claudeskillspro",
+            Kind::AgentSkillsPro => "agentskillspro",
             Kind::Kungfu => "kungfu",
         };
         let auth = if core.is_authenticated() {
@@ -65,7 +65,7 @@ pub async fn add(
     let url = url.trim_end_matches('/').to_string();
 
     let http = reqwest::Client::builder()
-        .user_agent(concat!("claudeskillspro/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("asp/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(15))
         .build()?;
 
@@ -90,13 +90,13 @@ pub async fn add(
         Kind::Kungfu if probed.token.is_some() && probed.api_key.is_none() => {
             bail!(
                 "{url} is a kungfu server, which authenticates with --api-key, not a \
-                 ClaudeSkillPro token. Nothing was saved."
+                 AgentSkillsPro token. Nothing was saved."
             )
         }
-        Kind::ClaudeSkillPro if probed.api_key.is_some() && probed.token.is_none() => {
+        Kind::AgentSkillsPro if probed.api_key.is_some() && probed.token.is_none() => {
             bail!(
-                "{url} is a ClaudeSkillPro API, which authenticates with a cspk_ token, \
-                 not --api-key. Run `claudeskillspro login` against it instead. Nothing was saved."
+                "{url} is an AgentSkillsPro API, which authenticates with an aspk_ token, \
+                 not --api-key. Run `asp login` against it instead. Nothing was saved."
             )
         }
         _ => {}
@@ -127,19 +127,19 @@ pub async fn add(
     println!(
         "Added `{name}` -> {url} ({}).",
         match kind {
-            Kind::ClaudeSkillPro => "claudeskillspro",
+            Kind::AgentSkillsPro => "agentskillspro",
             Kind::Kungfu => "kungfu",
         }
     );
     println!("supports: {}", caps.join(", "));
-    println!("Use it with `--core {name}`, or make it the default with `claudeskillspro core use {name}`.");
+    println!("Use it with `--core {name}`, or make it the default with `asp core use {name}`.");
     Ok(())
 }
 
 pub fn use_core(name: &str) -> Result<()> {
     let mut cfg = config::load()?;
     if !cfg.cores().profiles.contains_key(name) {
-        bail!("no core called `{name}` — see `claudeskillspro core list`");
+        bail!("no core called `{name}` — see `asp core list`");
     }
     cfg.cores.current = Some(name.to_string());
     config::save(&cfg)?;

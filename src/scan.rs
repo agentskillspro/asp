@@ -1,8 +1,8 @@
 //! Security scanning for Agent Skills.
 //!
-//! **Ported from `claudeskillspro/kungfu` `src/scan.rs`** (commit 8691d54; the
-//! pattern table re-synced at 88f26da, which added pipe-to-shell and the
-//! prompt-injection rules).
+//! **Ported from [kungfu](https://github.com/agentskillspro/kungfu) (MIT)
+//! `src/scan.rs`** (commit 8691d54; the pattern table re-synced at 88f26da,
+//! which added pipe-to-shell and the prompt-injection rules).
 //! Copied rather than shared through a crate: extracting a `kungfu-core` would
 //! couple this CLI's release cycle to the enterprise server's, which is exactly
 //! what keeping them separate was for. The origin is recorded here so a future

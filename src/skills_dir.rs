@@ -26,7 +26,7 @@ use anyhow::{Context, Result};
 /// Its presence is what makes an install reversible and re-runnable: it records
 /// that *we* put the directory there, so uninstall knows what it may delete and
 /// install knows what it may replace.
-pub const RECEIPT: &str = ".claudeskillspro.json";
+pub const RECEIPT: &str = ".agentskillspro.json";
 
 /// What we recorded when installing a skill.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -57,7 +57,7 @@ pub struct Receipt {
     pub core: Option<String>,
 }
 
-/// Rewrite a skill's receipt in place.
+/// Write a skill's receipt.
 pub fn write_receipt(dir: &Path, receipt: &Receipt) -> Result<()> {
     std::fs::write(
         dir.join(RECEIPT),
