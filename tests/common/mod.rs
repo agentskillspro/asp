@@ -75,14 +75,10 @@ impl Env {
         self.root().join("work")
     }
 
-    /// Where `asp` keeps its config under this HOME / XDG_CONFIG_HOME.
+    /// Where `asp` keeps its config: `ASP_CONFIG_DIR`, set for every run, so
+    /// the location is the same on every platform.
     pub fn config_path(&self) -> PathBuf {
-        let base = if cfg!(target_os = "macos") {
-            self.root().join("home/Library/Application Support")
-        } else {
-            self.root().join("config")
-        };
-        base.join("agentskillspro").join("config.toml")
+        self.root().join("config/agentskillspro/config.toml")
     }
 
     pub fn write_config(&self, toml: &str) {
@@ -97,6 +93,7 @@ impl Env {
             .current_dir(self.work())
             .env("HOME", self.root().join("home"))
             .env("XDG_CONFIG_HOME", self.root().join("config"))
+            .env("ASP_CONFIG_DIR", self.root().join("config/agentskillspro"))
             .env("CLAUDE_SKILLS_DIR", self.skills())
             .env_remove("ASP_CORE")
             .env_remove("ASP_API_KEY")

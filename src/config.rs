@@ -2,7 +2,9 @@
 //!
 //! One file, `<config dir>/agentskillspro/config.toml` (`$XDG_CONFIG_HOME` or
 //! `~/.config` on Linux, `~/Library/Application Support` on macOS,
-//! `%APPDATA%` on Windows), holding the configured cores. Credentials live on
+//! `%APPDATA%` on Windows), holding the configured cores. `ASP_CONFIG_DIR`
+//! replaces the whole `<config dir>/agentskillspro` directory — for CI, test
+//! sandboxes and anyone who keeps per-project credentials. Credentials live on
 //! the profile they belong to and nowhere else — see `core.rs` for why.
 //!
 //! # Protection
@@ -58,12 +60,18 @@ const CONFIG_DIR: &str = "agentskillspro";
 
 const CONFIG_FILE: &str = "config.toml";
 
+/// The directory holding `config.toml`.
 fn base_dir() -> Result<PathBuf> {
-    dirs::config_dir().context("cannot find a config directory to store credentials in")
+    if let Some(d) = std::env::var_os("ASP_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(d));
+    }
+    Ok(dirs::config_dir()
+        .context("cannot find a config directory to store credentials in; set ASP_CONFIG_DIR")?
+        .join(CONFIG_DIR))
 }
 
-fn path_in(base: &Path) -> PathBuf {
-    base.join(CONFIG_DIR).join(CONFIG_FILE)
+fn path_in(dir: &Path) -> PathBuf {
+    dir.join(CONFIG_FILE)
 }
 
 /// Where the config lives, for `doctor`.
@@ -256,7 +264,7 @@ mod tests {
     #[test]
     fn save_writes_0600_atomically_and_load_reads_it_back() {
         let tmp = tempfile::tempdir().unwrap();
-        save_in(tmp.path(), &signed_in()).unwrap();
+        save_in(&tmp.path().join("agentskillspro"), &signed_in()).unwrap();
 
         let p = tmp.path().join("agentskillspro").join(CONFIG_FILE);
         assert!(p.is_file());
@@ -279,11 +287,14 @@ mod tests {
             .collect();
         assert_eq!(names, [CONFIG_FILE]);
 
-        let back = load_in(tmp.path()).unwrap();
+        let back = load_in(&tmp.path().join("agentskillspro")).unwrap();
         assert_eq!(back.cores.profiles[CLOUD].token.as_deref(), Some("aspk_x"));
 
-        clear_in(tmp.path()).unwrap();
-        assert!(load_in(tmp.path()).unwrap().cores.profiles[CLOUD]
+        clear_in(&tmp.path().join("agentskillspro")).unwrap();
+        assert!(load_in(&tmp.path().join("agentskillspro"))
+            .unwrap()
+            .cores
+            .profiles[CLOUD]
             .token
             .is_none());
     }
@@ -293,10 +304,10 @@ mod tests {
     fn loose_permissions_on_an_existing_config_are_tightened() {
         use std::os::unix::fs::PermissionsExt as _;
         let tmp = tempfile::tempdir().unwrap();
-        save_in(tmp.path(), &signed_in()).unwrap();
+        save_in(&tmp.path().join("agentskillspro"), &signed_in()).unwrap();
         let p = tmp.path().join("agentskillspro").join(CONFIG_FILE);
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-        load_in(tmp.path()).unwrap();
+        load_in(&tmp.path().join("agentskillspro")).unwrap();
         let mode = std::fs::metadata(&p).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
@@ -310,8 +321,8 @@ mod tests {
         let dir = tmp.path().join("agentskillspro");
         std::fs::create_dir_all(&dir).unwrap();
         std::os::unix::fs::symlink(&victim, dir.join(CONFIG_FILE)).unwrap();
-        assert!(save_in(tmp.path(), &signed_in()).is_err());
-        assert!(load_in(tmp.path()).is_err());
+        assert!(save_in(&tmp.path().join("agentskillspro"), &signed_in()).is_err());
+        assert!(load_in(&tmp.path().join("agentskillspro")).is_err());
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
     }
 }
