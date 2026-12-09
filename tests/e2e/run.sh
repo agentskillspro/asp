@@ -56,6 +56,20 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/stack.sh"
 
 DESC="Summarise meeting notes into decisions, owners and deadlines when someone pastes raw notes."
 
+# kf_version <skill> <version>: wait until the kungfu server reports it. Its
+# hot reload is debounced, so poll rather than sleep a fixed time.
+kf_version() {
+  local i
+  for ((i = 0; i < 100; i++)); do
+    if curl -sf -H "X-API-Key: $KF_KEY" "$KF_URL/v1/skills" |
+      jq -e --arg n "$1" --arg v "$2" '.[] | select(.name == $n) | .version == $v' >/dev/null; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
 # ================================================================ offline authoring
 
 log "offline authoring (no core)"
@@ -132,9 +146,15 @@ check cloud "list --purchased --json (empty)" 0 --json '.entitlements == []' -- 
 
 skill "$W/notes" "e2e-notes-$RUN_ID" "$DESC" 1.2.3
 SLUG="e2e-notes-$(echo "$RUN_ID" | tr '_' '-')"
-check cloud "publish" 0 --out "Published \`$SLUG\` 1.2.3" -- publish "$W/notes"
+if [[ $E2E_S3 == minio ]]; then
+  check cloud "publish" 0 --out "Published \`$SLUG\` 1.2.3" -- publish "$W/notes"
+else
+  # No object storage: the listing is created, the bundle cannot follow, and
+  # publish must say so (exit 6) rather than claim success.
+  check cloud "publish without object storage: incomplete, exit 6" 6 --err "cannot accept bundles" --err "--resume" --no "Published" -- publish "$W/notes"
+fi
 check cloud "published version is the SKILL.md version" 0 --json '.version == "1.2.3"' -- show "$SLUG" --json
-check cloud "publish again: slug taken" 1 --err "slug \`$SLUG\` is already listed" -- publish "$W/notes"
+check cloud "publish again: slug taken, resume suggested" 1 --err "slug \`$SLUG\` is already listed" --err "--resume" -- publish "$W/notes"
 check cloud "publish the scaffold placeholder is refused" 1 --err "placeholder" -- publish "$W/e2e-scaffold"
 check cloud "publish a critical skill is refused" 1 --err "critical" -- publish "$W/evil"
 skill "$W/private" "e2e-private-$RUN_ID" "$DESC"
@@ -152,18 +172,12 @@ if [[ $E2E_S3 == minio ]]; then
   fi
   check cloud "install published skill" 0 --out "Installed \`$SLUG\` 1.2.3" -- install "$SLUG"
   check cloud "receipt records sha256 + core" 0 \
-    --json ".installed[] | select(.slug == \"$SLUG\") | (.sha256 | length == 64) and .core == \"cloud\"" -- list --json
+    --json ".installed[] | select(.slug == \"$SLUG\") | (.sha256 | length == 64) and .source.core == \"cloud\"" -- list --json
   check cloud "install again is a no-op" 0 --out "already installed" -- install "$SLUG"
   check cloud "upgrade --dry-run (current)" 0 --out "up to date" -- upgrade --dry-run --core cloud
-  check cloud "install seed skill with no bundle" 1 --err "no packaged bundle" -- install contract-review
+  check cloud "install seed skill with no bundle" 1 --err "no packaged bundle|no published checksum" -- install contract-review
   check cloud "uninstall" 0 --out "Removed" -- uninstall "$SLUG"
 else
-  check cloud "publish without object storage warns" 0 --out "" -- show "$SLUG" --json
-  if grep -q "cannot accept bundles yet" "$RUN_DIR/transcript.txt"; then
-    record PASS cloud "publish without S3: listed but not installable (warned)" ""
-  else
-    record FAIL cloud "publish without S3: listed but not installable (warned)" "no warning"
-  fi
   check cloud "install without object storage" 1 --err "not enabled" -- install "$SLUG"
 fi
 
@@ -193,41 +207,46 @@ if [[ $HAVE_KUNGFU == 1 ]]; then
   check kungfu "show --json" 0 --json '.slug == "echo-test" and .price_cents == 0' -- --core kf show echo-test --json
   check kungfu "show missing" 1 --err "no skill called" -- --core kf show no-such-skill
   check kungfu "whoami" 0 --json '.kind == "kungfu" and .signed_in == true' -- --core kf whoami --json
-  for s in echo-test hello-python demo-echo; do
+  # The install/pin/upgrade flow runs on hello-python, a text-only fixture:
+  # kungfu serves skill files as text, so echo-test (which ships skill.wasm)
+  # cannot be installed through it and must be refused rather than installed
+  # without its module. Give hello-python a version to upgrade from.
+  sed -i '0,/^description:/s//version: "1.0.0"\n&/' "$KF_ROOT/skills/hello-python/SKILL.md"
+  if kf_version hello-python 1.0.0; then
+    record PASS kungfu "fixture hello-python reloads at 1.0.0" ""
+  else
+    record FAIL kungfu "fixture hello-python reloads at 1.0.0" "GET /v1/skills never reported it"
+  fi
+  for s in hello-python demo-echo; do
     check kungfu "install $s" 0 --out "Installed \`$s\`" -- --core kf install "$s"
   done
-  check kungfu "install again is a no-op" 0 --out "already installed" -- --core kf install echo-test
+  check kungfu "install a skill with a binary file is refused" 1 --err "would not serve \`skill.wasm\`" --err "nothing was installed" -- --core kf install echo-test
+  check kungfu "install again is a no-op" 0 --out "already installed" -- --core kf install hello-python
   check kungfu "install missing" 1 --err "no skill called" -- --core kf install no-such-skill
   check kungfu "rebuilt SKILL.md keeps name + version" 0 --out "" -- list
-  if grep -q '^version: 1.0.0' "$CLAUDE_SKILLS_DIR/echo-test/SKILL.md" && grep -q '^name: echo-test' "$CLAUDE_SKILLS_DIR/echo-test/SKILL.md"; then
+  if grep -q '^version: 1.0.0' "$CLAUDE_SKILLS_DIR/hello-python/SKILL.md" && grep -q '^name: hello-python' "$CLAUDE_SKILLS_DIR/hello-python/SKILL.md"; then
     record PASS kungfu "rebuilt SKILL.md frontmatter" ""
   else
-    record FAIL kungfu "rebuilt SKILL.md frontmatter" "$(head -5 "$CLAUDE_SKILLS_DIR/echo-test/SKILL.md" | tr '\n' ' ')"
+    record FAIL kungfu "rebuilt SKILL.md frontmatter" "$(head -5 "$CLAUDE_SKILLS_DIR/hello-python/SKILL.md" | tr '\n' ' ')"
   fi
-  check kungfu "list --json" 0 --json '[.installed[] | select(.core == "kf")] | length == 3' -- list --json
+  check kungfu "list --json" 0 --json '[.installed[] | select(.source.core == "kf")] | length == 2' -- list --json
   check kungfu "deps --json" 0 --json '.slug == "hello-python" and (.missing_skills | length == 0)' -- deps hello-python --json
-  check kungfu "pin" 0 --out "Pinned" -- pin echo-test
-  check kungfu "list shows the pin" 0 --json '.installed[] | select(.slug == "echo-test") | .pinned == true' -- list --json
+  check kungfu "pin" 0 --out "Pinned" -- pin hello-python
+  check kungfu "list shows the pin" 0 --json '.installed[] | select(.slug == "hello-python") | .pinned == true' -- list --json
 
   # Publish a new version on the server.
-  # Bump the top-level version (it takes precedence over metadata.version)
-  if grep -q '^version:' "$KF_ROOT/skills/echo-test/SKILL.md"; then
-    sed -i 's/^version:.*/version: "1.1.0"/' "$KF_ROOT/skills/echo-test/SKILL.md"
-  else
-    sed -i '0,/^description:/s//version: "1.1.0"\n&/' "$KF_ROOT/skills/echo-test/SKILL.md"
-  fi
-  sleep 2 # kungfu hot-reloads after a 500ms debounce
-  if curl -sf -H "X-API-Key: $KF_KEY" "$KF_URL/v1/skills" | jq -e '.[] | select(.name == "echo-test") | .version == "1.1.0"' >/dev/null; then
+  sed -i 's/^version:.*/version: "1.1.0"/' "$KF_ROOT/skills/hello-python/SKILL.md"
+  if kf_version hello-python 1.1.0; then
     record PASS kungfu "server picks up the new version (hot reload)" ""
   else
     record FAIL kungfu "server picks up the new version (hot reload)" "GET /v1/skills still reports the old version"
   fi
   check kungfu "upgrade skips the pin" 0 --out "pinned, skipped" -- --core kf upgrade --dry-run
-  check kungfu "unpin" 0 --out "Unpinned" -- unpin echo-test
-  check kungfu "upgrade --dry-run" 0 --out "echo-test +1.0.0 -> 1.1.0" --out "would be upgraded" -- upgrade --dry-run
-  check kungfu "dry run changed nothing" 0 --json '.installed[] | select(.slug == "echo-test") | .version == "1.0.0"' -- list --json
+  check kungfu "unpin" 0 --out "Unpinned" -- unpin hello-python
+  check kungfu "upgrade --dry-run" 0 --out "hello-python +1.0.0 -> 1.1.0" --out "would be upgraded" -- upgrade --dry-run
+  check kungfu "dry run changed nothing" 0 --json '.installed[] | select(.slug == "hello-python") | .version == "1.0.0"' -- list --json
   check kungfu "upgrade (each skill's own core)" 0 --out "1 upgraded" -- upgrade
-  check kungfu "upgraded" 0 --json '.installed[] | select(.slug == "echo-test") | .version == "1.1.0"' -- list --json
+  check kungfu "upgraded" 0 --json '.installed[] | select(.slug == "hello-python") | .version == "1.1.0"' -- list --json
   check cloud "upgrade --core cloud leaves kf skills alone" 0 --out "from \`kf\`, skipped" -- --core cloud upgrade --dry-run
 
   check kungfu "run (wasm)" 0 --out '"echo": "hi e2e"' -- --core kf run echo-test --input '{"message":"hi e2e"}'
@@ -237,7 +256,7 @@ if [[ $HAVE_KUNGFU == 1 ]]; then
   check kungfu "run --input-file" 0 --out "from file" -- --core kf run echo-test --input-file "$W/in.json"
   check kungfu "run with bad JSON" 1 --err "must be JSON" -- --core kf run echo-test --input 'not json'
   check kungfu "run a missing skill" 1 --err "no skill called" -- --core kf run no-such-skill --input '{}'
-  check kungfu "test --input runs on the core" 0 --out "Running it" --out '"echo": "via test"' -- --core kf test echo-test --input '{"message":"via test"}'
+  check kungfu "test --input runs the core's copy" 0 --out "Running \`hello-python\` on \`kf\`" --out "Hello, via test" -- --core kf test hello-python --input '{"name":"via test"}'
   check kungfu "buy is refused" 1 --err "no marketplace" -- --core kf buy echo-test
   check kungfu "list --purchased is refused" 1 --err "no marketplace" -- --core kf list --purchased
 
