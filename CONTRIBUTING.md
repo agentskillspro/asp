@@ -41,7 +41,7 @@ cargo test
 
 - Add a unit test for behaviour you change. Tests must not touch the network or
   mutate process-wide state such as environment variables; inject what you need
-  (see `config::env_var_with` for the pattern).
+  (see `config::api_url_with` for the pattern).
 - Keep commits focused, with messages that say *why*. We use
   [Conventional Commits](https://www.conventionalcommits.org/) prefixes
   (`feat:`, `fix:`, `docs:`, `test:`...).

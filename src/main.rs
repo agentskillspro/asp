@@ -40,7 +40,6 @@ struct Cli {
     /// Which backend to talk to — a profile from `asp core list`.
     ///
     /// Defaults to the selected core, or the public marketplace.
-    /// The legacy `CSP_CORE` is still read when `ASP_CORE` is unset.
     #[arg(long, global = true, value_name = "NAME", env = "ASP_CORE")]
     core: Option<String>,
 
@@ -64,7 +63,7 @@ enum CoreCmd {
         /// `X-API-Key` for a kungfu server.
         #[arg(long)]
         api_key: Option<String>,
-        /// `aspk_` token for an AgentSkillsPro API (legacy `cspk_` tokens still work).
+        /// `aspk_` token for an AgentSkillsPro API.
         #[arg(long)]
         token: Option<String>,
     },
@@ -85,7 +84,6 @@ enum Commands {
     Login {
         /// Use an API key instead of the browser flow. For CI, where there is
         /// no browser to approve in.
-        /// The legacy `CSP_API_KEY` is still read when `ASP_API_KEY` is unset.
         #[arg(long, value_name = "aspk_...", env = "ASP_API_KEY")]
         with_key: Option<String>,
         /// Print the plain approval URL without the code embedded.
@@ -277,10 +275,7 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<i32> {
     let cli = Cli::parse();
-    // clap reads ASP_CORE / ASP_API_KEY itself; these fall back to the
-    // legacy: pre-rename CSP_* names, when neither flag nor new variable is set.
-    let core = cli.core.or_else(|| config::env_var("CORE"));
-    let core = core.as_deref();
+    let core = cli.core.as_deref();
     match cli.command {
         Commands::Core { command } => match command {
             CoreCmd::List { json } => cores_cmd::list(json).map(|_| 0),
@@ -296,10 +291,7 @@ async fn run() -> Result<i32> {
         Commands::Login {
             with_key,
             no_browser,
-        } => {
-            let with_key = with_key.or_else(|| config::env_var("API_KEY"));
-            auth::login(with_key, no_browser).await.map(|_| 0)
-        }
+        } => auth::login(with_key, no_browser).await.map(|_| 0),
         Commands::Logout => auth::logout().map(|_| 0),
         Commands::Whoami { json } => auth::whoami(core, json).await.map(|_| 0),
         Commands::Search {

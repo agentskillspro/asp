@@ -5,13 +5,10 @@
 `asp` is pre-1.0. Security fixes are made on the latest release only; please
 upgrade before reporting.
 
-<!-- legacy: the last row names the pre-rename package. -->
-
 | Version | Supported |
 |---|---|
 | latest `0.x` release | yes |
 | older releases | no |
-| pre-rename `claudeskillspro` builds | no, use `agentskillspro` |
 
 ## Reporting a vulnerability
 

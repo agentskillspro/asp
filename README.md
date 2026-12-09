@@ -162,22 +162,6 @@ It holds your signed-in key and any cores you have added. Environment variables:
 | `ASP_CORE` | Which backend to use, same as `--core`. |
 | `CLAUDE_SKILLS_DIR` | Where skills install. |
 
-<!-- legacy: this section names the pre-rename CLI, env vars and paths on purpose. -->
-### Upgrading from the `claudeskillspro` CLI
-
-This tool used to be called `claudeskillspro`. Nothing you set up with it needs
-redoing:
-
-- The old `CSP_API_URL`, `CSP_API_KEY` and `CSP_CORE` variables are still read
-  when the `ASP_*` one is unset.
-- A config in the old `claudeskillspro/` directory is still read. The first
-  time `asp` writes its config it moves the file to `agentskillspro/` and says
-  so once on stderr.
-- Skills installed by the old CLI (with a `.claudeskillspro.json` receipt) are
-  still recognised by `list`, `upgrade`, `pin` and `uninstall`; the receipt is
-  renamed the next time it is rewritten.
-- Existing `cspk_` keys keep working alongside new `aspk_` ones.
-
 ## Cores: cloud or self-hosted
 
 The thing `asp` talks to is a **core**, and there are two kinds:

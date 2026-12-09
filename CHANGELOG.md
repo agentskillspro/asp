@@ -5,8 +5,6 @@ All notable changes to this project are documented here. The format is based on
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-1.0:
 minor versions may break).
 
-<!-- legacy: the compatibility notes below name the pre-rename CLI on purpose. -->
-
 ## [Unreleased]
 
 ### Changed
@@ -20,23 +18,11 @@ minor versions may break).
 - Environment variables are `ASP_API_URL`, `ASP_API_KEY` and `ASP_CORE`.
 - Config lives in `<config dir>/agentskillspro/config.toml`; install receipts
   are `.agentskillspro.json`; the cloud core kind is stored as
-  `agentskillspro`. New machine keys from the API start with `aspk_`.
-- "CSP Verified" is now "ASP Verified" in `asp search --help`.
+  `agentskillspro`. Machine keys start with `aspk_`.
 
-### Compatibility
-
-Nothing set up with a pre-rename `claudeskillspro` build needs redoing:
-
-- `CSP_API_URL`, `CSP_API_KEY` and `CSP_CORE` are still read when the `ASP_*`
-  variable is unset (`ASP_*` wins when both are set).
-- A config in the old `claudeskillspro/` directory is still read. The first write
-  moves it to `agentskillspro/` (mode `0600`), removes the old copy so no second
-  credential lingers, and says so once on stderr.
-- Profiles stored with kind `claude-skill-pro` still parse.
-- `.claudeskillspro.json` receipts are still recognised by `list`, `install`,
-  `upgrade`, `pin`, `unpin` and `uninstall`, and are replaced by
-  `.agentskillspro.json` the next time the receipt is written.
-- `cspk_` machine keys keep working alongside `aspk_`.
+This is a straight rename with no compatibility layer: sign in again with
+`asp login`, set the `ASP_*` variables, and reinstall skills installed by an
+earlier build.
 
 ### Fixed
 
@@ -48,4 +34,4 @@ Nothing set up with a pre-rename `claudeskillspro` build needs redoing:
 - Contributor docs: `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`,
   issue and pull request templates, and Dependabot configuration.
 - The end-to-end harness can run without a kungfu checkout (those checks are
-  skipped) and covers the back-compat paths above.
+  skipped).

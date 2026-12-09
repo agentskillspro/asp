@@ -41,13 +41,9 @@ pub const CLOUD: &str = "cloud";
 pub enum Kind {
     /// `api.agentskillspro.com` — the marketplace.
     ///
-    /// Stored as `agentskillspro`. Configs written before the rename say
-    /// `claude-skill-pro` (the old variant's kebab-case name); those must keep
-    /// parsing or every existing profile would be unreadable.
+    /// Stored as `agentskillspro`.
     #[default]
     #[serde(rename = "agentskillspro")]
-    #[serde(alias = "claude-skill-pro")] // legacy: pre-rename serialized kind
-    #[serde(alias = "claudeskillspro")] // legacy: old display spelling
     AgentSkillsPro,
     /// A self-hosted kungfu server.
     Kungfu,
@@ -120,8 +116,7 @@ pub struct Core {
     /// What kind of server it is.
     #[serde(default)]
     pub kind: Kind,
-    /// `aspk_` machine key, for an AgentSkillsPro core. legacy: a `cspk_` key
-    /// issued before the rename is stored and sent the same way.
+    /// `aspk_` machine key, for an AgentSkillsPro core.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     /// `X-API-Key` value, for a kungfu core.
@@ -485,30 +480,10 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_written_before_the_rename_still_parses() {
-        // legacy: what the CLI wrote while the variant was `ClaudeSkillPro`.
-        for old in ["claude-skill-pro", "claudeskillspro"] {
-            let raw = format!("url = \"https://api.example\"\nkind = \"{old}\"\n");
-            let core: Core = toml::from_str(&raw).unwrap();
-            assert_eq!(core.kind, Kind::AgentSkillsPro, "kind = {old}");
-        }
+    fn stored_kinds_parse() {
+        let core: Core = toml::from_str("url = \"x\"\nkind = \"agentskillspro\"\n").unwrap();
+        assert_eq!(core.kind, Kind::AgentSkillsPro);
         let core: Core = toml::from_str("url = \"x\"\nkind = \"kungfu\"\n").unwrap();
         assert_eq!(core.kind, Kind::Kungfu);
-    }
-
-    #[test]
-    fn a_token_issued_before_the_rename_is_still_sent() {
-        // legacy: servers still resolve `cspk_` keys, so the CLI must not
-        // filter on the prefix.
-        let client = reqwest::Client::new();
-        for token in ["aspk_new", "cspk_old"] {
-            let core = Core {
-                token: Some(token.into()),
-                ..Core::cloud()
-            };
-            assert!(core.is_authenticated());
-            let req = core.authorize(client.get("http://x")).build().unwrap();
-            assert_eq!(req.headers()["authorization"], format!("Bearer {token}"));
-        }
     }
 }
