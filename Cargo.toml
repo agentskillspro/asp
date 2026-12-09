@@ -10,6 +10,9 @@ repository = "https://github.com/agentskillspro/cli"
 readme = "README.md"
 keywords = ["agent-skills", "claude", "skills", "cli", "marketplace"]
 categories = ["command-line-utilities", "development-tools"]
+# The crate is the Rust source; CI, the npm launcher and the maintainer-only e2e
+# harness have no business in it.
+exclude = [".github/", "packages/", "tests/e2e/"]
 
 [[bin]]
 name = "asp"

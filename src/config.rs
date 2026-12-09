@@ -142,6 +142,10 @@ fn save_in(base: &Path, cfg: &Config) -> Result<()> {
     // the new file when nothing is left in it) would bring it back to life.
     if let Some(old) = legacy {
         std::fs::remove_file(&old).with_context(|| format!("remove {}", old.display()))?;
+        // Only succeeds when nothing else lives there, which is the point.
+        if let Some(dir) = old.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
         eprintln!("note: moved {} to {}", old.display(), p.display());
     }
 
@@ -320,6 +324,10 @@ mod tests {
         assert!(
             !legacy_path(tmp.path()).exists(),
             "the old copy of the credential must not linger"
+        );
+        assert!(
+            !legacy_path(tmp.path()).parent().unwrap().exists(),
+            "an emptied legacy directory is tidied away"
         );
         assert_eq!(
             load_in(tmp.path()).unwrap().token.as_deref(),
