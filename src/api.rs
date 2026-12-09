@@ -473,7 +473,15 @@ impl Client {
     /// round trip through an on-prem core is not byte-identical to the author's
     /// original. Publishing through the marketplace, which stores the packaged
     /// bundle verbatim, is.
-    pub async fn kungfu_fetch(&self, slug: &str) -> Result<Vec<(String, String)>, ApiError> {
+    ///
+    /// `version` is what the listing reported. kungfu's details response does
+    /// not carry one, so without it the rebuilt SKILL.md silently lost its
+    /// version even though the receipt recorded it.
+    pub async fn kungfu_fetch(
+        &self,
+        slug: &str,
+        version: &str,
+    ) -> Result<Vec<(String, String)>, ApiError> {
         #[derive(Deserialize)]
         struct FileInfo {
             path: String,
@@ -505,8 +513,13 @@ impl Client {
         if !details.description.is_empty() {
             fm.push_str(&format!("description: {}\n", details.description));
         }
-        if !details.version.is_empty() {
-            fm.push_str(&format!("version: {}\n", details.version));
+        let version = if details.version.is_empty() {
+            version
+        } else {
+            details.version.as_str()
+        };
+        if !version.is_empty() && version != "unknown" {
+            fm.push_str(&format!("version: {version}\n"));
         }
         fm.push_str("---\n\n");
         fm.push_str(&details.instructions);

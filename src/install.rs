@@ -59,15 +59,15 @@ pub async fn install(
     // so fetch them directly. Same command, same destination, same receipt --
     // only the transport differs.
     if client.core_kind() == Kind::Kungfu {
-        let files = client.kungfu_fetch(slug).await?;
-        if !files.iter().any(|(p, _)| p == "SKILL.md") {
-            bail!("`{slug}` has no SKILL.md on that server — refusing to install it");
-        }
         let version = client
             .skill(slug)
             .await
             .map(|s| s.version)
             .unwrap_or_else(|_| "unknown".into());
+        let files = client.kungfu_fetch(slug, &version).await?;
+        if !files.iter().any(|(p, _)| p == "SKILL.md") {
+            bail!("`{slug}` has no SKILL.md on that server — refusing to install it");
+        }
         return finish_install(
             slug,
             &target_root,
