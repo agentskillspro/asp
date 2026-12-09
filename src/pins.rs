@@ -121,7 +121,13 @@ pub async fn upgrade(
     dry_run: bool,
 ) -> Result<i32> {
     let root = skills_dir::resolve(dir)?;
-    let client = Client::resolve(core)?;
+    let cores = crate::config::load()?.cores();
+    // One client per core, built on first use. Each skill is checked against
+    // the core its receipt says it came from: asking the selected core instead
+    // reported every on-prem skill as "could not check" when cloud was
+    // selected, and would "upgrade" a skill from the wrong catalogue if both
+    // happened to share a slug.
+    let mut clients: std::collections::HashMap<String, Client> = std::collections::HashMap::new();
 
     let installed: Vec<(String, Receipt)> = match only {
         Some(slug) => {
@@ -157,6 +163,8 @@ pub async fn upgrade(
 
     let mut upgraded = 0;
     let mut skipped = 0;
+    let mut unchecked = 0;
+    let mut elsewhere = 0;
 
     for (slug, receipt) in installed {
         // Say so rather than silently ignoring the pin. A pin that is quietly
@@ -168,12 +176,40 @@ pub async fn upgrade(
             continue;
         }
 
+        // Which core to ask. An explicit --core only touches skills that came
+        // from it (or whose receipt predates recording one).
+        let core_name = match (core, receipt.core.as_deref()) {
+            (Some(explicit), Some(from)) if explicit != from => {
+                println!("  {slug}  {} (from `{from}`, skipped)", receipt.version);
+                elsewhere += 1;
+                continue;
+            }
+            (Some(explicit), _) => explicit.to_string(),
+            (None, Some(from)) => from.to_string(),
+            (None, None) => cores.resolve(None)?.0,
+        };
+        if !clients.contains_key(&core_name) {
+            match cores.resolve(Some(&core_name)) {
+                Ok((name, c)) => {
+                    clients.insert(core_name.clone(), Client::for_core(&name, c)?);
+                }
+                Err(e) => {
+                    println!("  {slug}  could not check ({e})");
+                    unchecked += 1;
+                    continue;
+                }
+            }
+        }
+        let client = &clients[&core_name];
+
         let latest = match client.skill(&slug).await {
             Ok(s) => s,
             Err(e) => {
                 // A skill that has left the catalogue is not a reason to abandon
-                // the rest of the upgrade.
+                // the rest of the upgrade -- but it is a reason not to claim
+                // everything is up to date.
                 println!("  {slug}  could not check ({e})");
+                unchecked += 1;
                 continue;
             }
         };
@@ -187,7 +223,7 @@ pub async fn upgrade(
             upgraded += 1;
             continue;
         }
-        match install::install(core, &slug, dir, true).await {
+        match install::install(Some(&core_name), &slug, dir, true).await {
             Ok(0) => upgraded += 1,
             Ok(code) => return Ok(code),
             Err(e) => println!("    failed: {e:#}"),
@@ -195,11 +231,20 @@ pub async fn upgrade(
     }
 
     println!();
+    // A dry run upgrades nothing, and must not say it did.
+    let verb = if dry_run { "would be upgraded" } else { "upgraded" };
     match (upgraded, skipped) {
-        (0, 0) => println!("Everything is up to date."),
-        (n, 0) => println!("{n} upgraded."),
+        (0, 0) if unchecked == 0 => println!("Everything is up to date."),
+        (0, 0) => println!("Nothing to upgrade among the skills that could be checked."),
+        (n, 0) => println!("{n} {verb}."),
         (0, s) => println!("Nothing to upgrade. {s} pinned."),
-        (n, s) => println!("{n} upgraded, {s} pinned and skipped."),
+        (n, s) => println!("{n} {verb}, {s} pinned and skipped."),
+    }
+    if unchecked > 0 {
+        println!("{unchecked} could not be checked.");
+    }
+    if elsewhere > 0 {
+        println!("{elsewhere} installed from other cores, not checked; run without --core to include them.");
     }
     Ok(0)
 }

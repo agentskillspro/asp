@@ -252,7 +252,11 @@ fn unpack(bytes: &[u8], into: &Path) -> Result<()> {
 /// somebody installs it, and that gap is exactly what people come to the CLI to
 /// close.
 pub async fn purchased(core: Option<&str>, json: bool) -> Result<()> {
-    let client = Client::resolve(core)?;
+    let mut client = Client::resolve(core)?;
+    // Purchases are a marketplace concept. Without this a kungfu core was sent
+    // GET /v1/entitlements and its 404 surfaced as "no skill called
+    // `entitlements`".
+    client.require(crate::core::Capability::Purchase).await?;
     if !client.is_authenticated() {
         bail!("this needs an account — run `claudeskillspro login` first");
     }
