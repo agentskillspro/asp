@@ -188,4 +188,11 @@ cargo build --release
 cargo test
 ```
 
+End to end, against a local CSP API (Postgres in docker compose) and a kungfu
+server, both started and torn down by the script:
+
+```bash
+tests/e2e/run.sh        # see the header for API_DIR, KUNGFU_DIR, E2E_S3, KEEP
+```
+
 MIT.
