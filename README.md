@@ -56,7 +56,7 @@ Every read command takes `--json`, so this is usable from scripts.
 The thing the CLI talks to is a **core**, and there are two kinds:
 
 - **cloud** — `api.claudeskillspro.com`, the public marketplace.
-- **on-prem** — a self-hosted [kungfu](https://kungfu.claudeskillspro.com)
+- **on-prem** — a self-hosted [kungfu](https://kungfu.agentskillspro.com)
   server, for orgs whose skills never leave their network.
 
 ```bash
@@ -165,7 +165,7 @@ prose.
 |---|---|
 | **claudeskillspro** | this — the consumer client for the marketplace |
 | [**pruf**](https://pruf.claudeskillspro.com) | the skill linter. `verify` does structural checks; `pruf` answers the harder question of whether a skill actually fires |
-| [**kungfu**](https://kungfu.claudeskillspro.com) | the self-hosted skills *server*: WASM sandbox, private registry, runs behind your firewall. This CLI drives it as an on-prem core; its security scanner is ported here so `scan` works offline |
+| [**kungfu**](https://kungfu.agentskillspro.com) | the self-hosted skills *server*: WASM sandbox, private registry, runs behind your firewall. This CLI drives it as an on-prem core; its security scanner is ported here so `scan` works offline |
 
 They are separate because they are separate jobs. This one stays small enough to
 read in a sitting.
