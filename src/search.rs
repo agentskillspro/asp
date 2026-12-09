@@ -10,7 +10,23 @@ use crate::hint;
 use crate::slug::SkillSlug;
 
 /// Widest description shown in a search result line.
+/// Description width when stdout is not a terminal (piped, redirected).
 const DESCRIPTION_WIDTH: usize = 70;
+/// Never squeeze a description below this, however narrow the terminal.
+const MIN_DESCRIPTION_WIDTH: usize = 20;
+
+/// Room left for the description on each row: the terminal's width minus the
+/// columns before it, so a row never wraps. Piped output keeps a fixed width.
+fn description_width(prefix: usize) -> usize {
+    use std::io::IsTerminal;
+    if !std::io::stdout().is_terminal() {
+        return DESCRIPTION_WIDTH;
+    }
+    terminal_size::terminal_size()
+        .map(|(terminal_size::Width(w), _)| usize::from(w).saturating_sub(prefix + 1))
+        .unwrap_or(DESCRIPTION_WIDTH)
+        .max(MIN_DESCRIPTION_WIDTH)
+}
 
 pub async fn search(
     core: Option<&str>,
@@ -45,13 +61,15 @@ pub async fn search(
         .max()
         .unwrap_or(20)
         .min(40);
+    // seal + space + slug column + 2 + price column (8) + 2
+    let desc_w = description_width(2 + w + 2 + 8 + 2);
     for s in &hits {
         let seal = if s.verified { "✓" } else { " " };
         println!(
             "{seal} {:<w$}  {:>8}  {}",
             s.slug,
             s.price(),
-            one_line(&s.description, DESCRIPTION_WIDTH),
+            one_line(&s.description, desc_w),
         );
     }
     println!();

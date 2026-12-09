@@ -288,15 +288,15 @@ fn finish(
     skills_dir::write_new_receipt(staged.path(), &receipt).context("write install receipt")?;
     skills_dir::commit(lock, root, slug, staged)?;
 
-    let signed = match &i.signed_by {
-        Some(k) => format!(" (signature verified, key {k})"),
-        None => String::new(),
-    };
     println!(
-        "Installed `{slug}` {} -> {}{signed}",
+        "Installed `{slug}` {} -> {}",
         i.version,
         root.join(slug).display()
     );
+    // Its own line: the path can be long, and this is the line that matters.
+    if let Some(k) = &i.signed_by {
+        println!("  signature verified, key {k}");
+    }
     Ok(0)
 }
 

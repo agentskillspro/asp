@@ -1,15 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="808" height="202" viewBox="0 0 808 202" role="img" aria-label="asp · Find skills: $ asp search note">
-<rect width="808" height="202" rx="10" fill="#1e1f29"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="808" height="162" viewBox="0 0 808 162" role="img" aria-label="asp · Find skills: $ asp search note">
+<rect width="808" height="162" rx="10" fill="#1e1f29"/>
 <circle cx="20" cy="18" r="6" fill="#ff5f57"/>
 <circle cx="40" cy="18" r="6" fill="#febc2e"/>
 <circle cx="60" cy="18" r="6" fill="#28c840"/>
 <text x="404.0" y="23" text-anchor="middle" fill="#c9cbd8" font-family="-apple-system,&#x27;Segoe UI&#x27;,Helvetica,Arial,sans-serif" font-size="13" font-weight="600">asp · Find skills</text>
 <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&#x27;DejaVu Sans Mono&#x27;,&#x27;Liberation Mono&#x27;,monospace" font-size="14">
 <text x="18" y="60" xml:space="preserve" style="white-space:pre"><tspan fill="#8be9fd" font-weight="bold">$ </tspan><tspan fill="#e6e6e6" font-weight="bold">asp search note</tspan></text>
-<text x="18" y="80" fill="#e6e6e6" xml:space="preserve" style="white-space:pre">  clinical-note    $79.00  Structure an encounter into a SOAP note with coded problems; refu</text>
-<text x="18" y="100" fill="#e6e6e6" xml:space="preserve" style="white-space:pre">ses…</text>
-<text x="18" y="120" fill="#e6e6e6" xml:space="preserve" style="white-space:pre">  release-notes      free  Turn a list of merged pull requests into user-facing release note</text>
-<text x="18" y="140" fill="#e6e6e6" xml:space="preserve" style="white-space:pre">s, g…</text>
-<text x="18" y="180" fill="#e6e6e6" xml:space="preserve" style="white-space:pre">2 result(s) from `cloud`. Install one with:  asp install &lt;slug&gt;</text>
+<text x="18" y="80" fill="#e6e6e6" xml:space="preserve" style="white-space:pre">  clinical-note    $79.00  Structure an encounter into a SOAP note with coded problems; re…</text>
+<text x="18" y="100" fill="#e6e6e6" xml:space="preserve" style="white-space:pre">  release-notes      free  Turn a list of merged pull requests into user-facing release no…</text>
+<text x="18" y="140" fill="#e6e6e6" xml:space="preserve" style="white-space:pre">2 result(s) from `cloud`. Install one with:  asp install &lt;slug&gt;</text>
 </g>
 </svg>

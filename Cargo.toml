@@ -32,6 +32,7 @@ anyhow    = "1"
 base64    = "0.22"
 clap      = { version = "4", features = ["derive", "env"] }
 dirs      = "5"
+terminal_size = "0.4"
 ed25519-dalek = "2"
 # rustls, not native TLS: one binary that works the same on a bare container and
 # a corporate macOS laptop, with no OpenSSL to find at runtime.
