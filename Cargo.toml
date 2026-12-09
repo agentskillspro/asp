@@ -2,7 +2,11 @@
 name = "agentskillspro"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.82"
+# MSRV. The locked dependency set needs 1.86 (icu_* 2.2 via url/idna; clap 4.6
+# needs 1.85); 1.89 leaves room for the signing/YAML crates being added. CI's
+# `msrv` job builds and tests with exactly this toolchain, so raise it there
+# by raising it here.
+rust-version = "1.89"
 license = "MIT"
 description = "asp: install, verify and buy Agent Skills from the AgentSkillsPro marketplace."
 homepage = "https://agentskillspro.com"
@@ -10,9 +14,10 @@ repository = "https://github.com/agentskillspro/asp"
 readme = "README.md"
 keywords = ["agent-skills", "claude", "skills", "cli", "marketplace"]
 categories = ["command-line-utilities", "development-tools"]
-# The crate is the Rust source; CI, the npm launcher and the maintainer-only e2e
-# harness have no business in it.
-exclude = [".github/", "packages/", "tests/e2e/"]
+# The crate is the Rust source; CI, the npm launcher, maintainer-only scripts,
+# the e2e harness and README images have no business in it. CI's `package` job
+# checks the packaged file list.
+exclude = [".github/", "docs/screenshots/", "packages/", "scripts/", "tests/e2e/"]
 
 [[bin]]
 name = "asp"
