@@ -3,8 +3,9 @@
  * Launcher for the native `asp` binary (the AgentSkillsPro CLI).
  *
  * The binary ships as five per-platform npm packages listed in
- * `optionalDependencies`; npm installs only the one matching the host's `os` and
- * `cpu` and skips the rest. This file finds it and execs it.
+ * `optionalDependencies` (added at release time by scripts/npm-pack.sh); npm
+ * installs only the one matching the host's `os` and `cpu` and skips the rest.
+ * This file finds it and execs it.
  *
  * Why optionalDependencies rather than downloading in a `postinstall` script:
  * npm does the platform resolution itself, so there is no network call at
@@ -17,15 +18,22 @@ import { spawnSync } from "child_process";
 import { existsSync } from "fs";
 import { dirname, join } from "path";
 
-const PLATFORMS: Record<string, string> = {
-  darwin: "darwin",
-  linux: "linux",
-  win32: "win32",
-};
-
-const ARCHS: Record<string, string> = {
-  x64: "x64",
-  arm64: "arm64",
+/**
+ * Every platform a release publishes a binary for, keyed by Node's
+ * `${process.platform}-${process.arch}`. This is the whole support matrix: a
+ * host that is not listed has no package to install, whatever its OS and CPU
+ * are separately. The Linux binaries are static (musl), so they run on glibc
+ * and musl distributions alike (Debian, Ubuntu, Alpine, ...).
+ *
+ * Keep in step with the release workflow (.github/workflows/release.yml) and
+ * scripts/npm-pack.sh.
+ */
+const SUPPORTED: Readonly<Record<string, string>> = {
+  "linux-x64": "@agentskillspro/asp-linux-x64",
+  "linux-arm64": "@agentskillspro/asp-linux-arm64",
+  "darwin-x64": "@agentskillspro/asp-darwin-x64",
+  "darwin-arm64": "@agentskillspro/asp-darwin-arm64",
+  "win32-x64": "@agentskillspro/asp-win32-x64",
 };
 
 function resolvePackage(packageName: string): string | null {
@@ -37,19 +45,18 @@ function resolvePackage(packageName: string): string | null {
 }
 
 function getBinaryPath(): string {
-  const platform = PLATFORMS[process.platform];
-  const arch = ARCHS[process.arch];
+  const host = `${process.platform}-${process.arch}`;
+  const packageName = SUPPORTED[host];
 
-  if (!platform || !arch) {
-    console.error(`Unsupported platform: ${process.platform}-${process.arch}`);
-    console.error("Prebuilt binaries exist for: linux-x64, linux-arm64, darwin-x64, darwin-arm64, win32-x64");
+  if (!packageName) {
+    console.error(`asp has no prebuilt binary for ${host}.`);
+    console.error(`Prebuilt binaries exist for: ${Object.keys(SUPPORTED).join(", ")}.`);
     console.error("");
-    console.error("Build from source instead:");
+    console.error("Build from source instead (needs a Rust toolchain):");
     console.error("  cargo install agentskillspro");
     process.exit(1);
   }
 
-  const packageName = `@agentskillspro/asp-${platform}-${arch}`;
   const binaryName = process.platform === "win32" ? "asp.exe" : "asp";
 
   const packagePath = resolvePackage(packageName);
@@ -58,21 +65,23 @@ function getBinaryPath(): string {
     if (existsSync(binPath)) return binPath;
   }
 
-  // Layouts `require.resolve` misses — notably some hoisting arrangements and
-  // pnpm's nested store.
+  // Layouts `require.resolve` misses. This file is
+  // <node_modules>/agentskillspro/dist/index.js, so the platform package is
+  // either nested under the launcher or a sibling in the same node_modules
+  // (npm hoisting, and pnpm's .pnpm/<pkg>/node_modules).
   const alternatives = [
     join(__dirname, "..", "node_modules", packageName, "bin", binaryName),
-    join(__dirname, "..", "..", "..", packageName, "bin", binaryName),
+    join(__dirname, "..", "..", packageName, "bin", binaryName),
   ];
   for (const p of alternatives) {
     if (existsSync(p)) return p;
   }
 
-  console.error(`No binary found for ${platform}-${arch}.`);
+  console.error(`No asp binary found for ${host} (expected the ${packageName} package).`);
   console.error("");
   console.error("The platform package did not install. This usually means installation ran with");
-  console.error("--no-optional, or the package was copied between machines with different");
-  console.error("architectures. Reinstall:");
+  console.error("--no-optional / --omit=optional, or node_modules was copied from a machine with a");
+  console.error("different OS or CPU. Reinstall:");
   console.error("");
   console.error("  npm uninstall -g agentskillspro && npm install -g agentskillspro");
   console.error("");
