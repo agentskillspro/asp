@@ -30,6 +30,8 @@
 #   E2E_S3       `minio` to run a local MinIO so publish uploads a bundle and
 #                cloud install works end to end; `none` to run without object
 #                storage (default: minio if the image is present locally, else none)
+#   E2E_SIGN     0 to run the API without bundle signing (default 1: a throwaway
+#                Ed25519 key per run, so installs verify signatures as in production)
 #   SKIP_BUILD   1 to use existing debug builds
 #   KEEP         1 to leave the run directory (logs, isolated HOME) behind
 #
@@ -170,7 +172,7 @@ if [[ $E2E_S3 == minio ]]; then
   else
     record FAIL cloud "publish: server hashed the bundle" "no 'Bundle verified' line"
   fi
-  check cloud "install published skill" 0 --out "Installed \`$SLUG\` 1.2.3" -- install "$SLUG"
+  check cloud "install published skill" 0 --out "signature verified" --out "Installed \`$SLUG\` 1.2.3" -- install "$SLUG"
   check cloud "receipt records sha256 + core" 0 \
     --json ".installed[] | select(.slug == \"$SLUG\") | (.sha256 | length == 64) and .source.core == \"cloud\"" -- list --json
   check cloud "install again is a no-op" 0 --out "already installed" -- install "$SLUG"

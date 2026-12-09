@@ -7,7 +7,7 @@
 # free port, an optional kungfu server, and an isolated HOME for the CLI.
 # Everything it starts is torn down by the EXIT trap it installs.
 #
-# Inputs (all optional): CLI_DIR, API_DIR, KUNGFU_DIR, PG_PORT, E2E_S3,
+# Inputs (all optional): CLI_DIR, API_DIR, KUNGFU_DIR, PG_PORT, E2E_S3, E2E_SIGN,
 # SKIP_BUILD, KEEP, STACK_PROJECT (compose project name, default asp-e2e).
 # See tests/e2e/run.sh for what each one means.
 
@@ -25,7 +25,7 @@ if [[ -z "${E2E_S3:-}" ]]; then
   if docker image inspect minio/minio:latest >/dev/null 2>&1; then E2E_S3=minio; else E2E_S3=none; fi
 fi
 
-for tool in cargo docker curl jq python3 zstd tar; do
+for tool in cargo docker curl jq python3 zstd tar openssl; do
   command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 2; }
 done
 [[ -d "$API_DIR" ]] || { echo "API_DIR not found: $API_DIR (the AgentSkillsPro API source; set API_DIR)" >&2; exit 2; }
@@ -230,12 +230,20 @@ mkdir -p "$RUN_DIR/api-cwd" # no .env here: the API reads exactly the env below
 # ones set below, so a stray Stripe key or search URL cannot leak into a run.
 UNSET_ENV=()
 while IFS= read -r v; do UNSET_ENV+=(-u "$v"); done < <(compgen -e | grep -E '^ASP_' || true)
+# Sign bundles the way production does: a throwaway Ed25519 key for this run,
+# so installs go through signature verification (`asp` requires a valid
+# signature whenever the core publishes keys). E2E_SIGN=0 runs unsigned.
+SIGN_ENV=()
+if [[ ${E2E_SIGN:-1} == 1 ]]; then
+  openssl genpkey -algorithm Ed25519 -out "$RUN_DIR/sign-ed25519.pem" 2>/dev/null
+  SIGN_ENV=(ASP_SIGN_KEYPAIR_PATH="$RUN_DIR/sign-ed25519.pem")
+fi
 (
   cd "$RUN_DIR/api-cwd"
   exec env "${UNSET_ENV[@]+"${UNSET_ENV[@]}"}" -u HETZNER_S3_ENDPOINT \
     ASP_ENV=dev RUST_LOG=info ASP_DATABASE_URL="$DB_URL" ASP_API_BIND="127.0.0.1:$API_PORT" \
     ASP_API_PUBLIC_URL="$API_URL" ASP_EMAIL_DRIVER=console ASP_CONSOLE_URL="${STACK_CONSOLE_URL:-http://localhost:3000}" \
-    ASP_DRAIN_SECS=0 "${S3_ENV[@]+"${S3_ENV[@]}"}" "$API_BIN"
+    ASP_DRAIN_SECS=0 "${S3_ENV[@]+"${S3_ENV[@]}"}" "${SIGN_ENV[@]+"${SIGN_ENV[@]}"}" "$API_BIN"
 ) >"$API_LOG" 2>&1 &
 API_PID=$!
 wait_http "$API_URL/ready" 120
