@@ -5,7 +5,7 @@
 //! that is what keeps the CLI a small download rather than a second copy of the
 //! server.
 //!
-//! The ClaudeSkillPro API has no execute endpoint, deliberately — running
+//! The AgentSkillsPro API has no execute endpoint, deliberately — running
 //! arbitrary skills for the public needs a sandbox, a resource budget and an
 //! abuse story, all of which an org's own server already has for its own people.
 //! Against the cloud core this fails with the capability message rather than a

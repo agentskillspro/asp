@@ -1,6 +1,6 @@
 //! `pin`, `unpin`, `upgrade`, `deps` — holding a skill at a version.
 //!
-//! All of it reads and writes the per-skill `.claudeskillspro.json` receipt.
+//! All of it reads and writes the per-skill `.agentskillspro.json` receipt.
 //! There is no index and no database: kungfu keeps installed state in SQLite,
 //! which starts disagreeing with reality the moment somebody deletes a skill
 //! folder by hand — and people do, because it is just a folder. The receipt
@@ -22,7 +22,7 @@ pub fn pin(slug: &str, dir: Option<&Path>, pinned: bool) -> Result<()> {
     }
     let Some(mut receipt) = skills_dir::read_receipt(&target) else {
         bail!(
-            "{} was not installed by claudeskillspro, so there is no version to pin",
+            "{} was not installed by asp, so there is no version to pin",
             target.display()
         );
     };
@@ -106,7 +106,7 @@ pub fn deps(slug: &str, dir: Option<&Path>, json: bool) -> Result<()> {
     if !missing.is_empty() {
         println!();
         println!(
-            "Install the missing skills:  claudeskillspro install {}",
+            "Install the missing skills:  asp install {}",
             missing.iter().map(|s| **s).collect::<Vec<_>>().join(" ")
         );
     }
@@ -132,7 +132,7 @@ pub async fn upgrade(
     let installed: Vec<(String, Receipt)> = match only {
         Some(slug) => {
             let r = skills_dir::read_receipt(&root.join(slug))
-                .with_context(|| format!("`{slug}` is not installed by claudeskillspro"))?;
+                .with_context(|| format!("`{slug}` is not installed by asp"))?;
             vec![(slug.to_string(), r)]
         }
         None => {
@@ -154,10 +154,7 @@ pub async fn upgrade(
     };
 
     if installed.is_empty() {
-        println!(
-            "Nothing installed by claudeskillspro in {}.",
-            root.display()
-        );
+        println!("Nothing installed by asp in {}.", root.display());
         return Ok(0);
     }
 

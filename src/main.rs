@@ -1,4 +1,4 @@
-//! `claudeskillspro` — the ClaudeSkillPro command line.
+//! `asp` — the AgentSkillsPro command line.
 //!
 //! Find a skill, install it where Claude Code will load it, buy it if it is paid.
 //!
@@ -29,18 +29,19 @@ mod skills_dir;
 
 #[derive(Parser)]
 #[command(
-    name = "claudeskillspro",
+    name = "asp",
     version,
-    about = "Install, verify and buy Claude Agent Skills.",
-    long_about = "Install, verify and buy Claude Agent Skills from the ClaudeSkillPro \
+    about = "Install, verify and buy Agent Skills.",
+    long_about = "Install, verify and buy Agent Skills from the AgentSkillsPro \
                   marketplace.\n\nSkills install into ~/.claude/skills/ (or ./.claude/skills \
                   when that exists), which is where Claude Code loads them from."
 )]
 struct Cli {
-    /// Which backend to talk to — a profile from `claudeskillspro core list`.
+    /// Which backend to talk to — a profile from `asp core list`.
     ///
     /// Defaults to the selected core, or the public marketplace.
-    #[arg(long, global = true, value_name = "NAME", env = "CSP_CORE")]
+    /// The legacy `CSP_CORE` is still read when `ASP_CORE` is unset.
+    #[arg(long, global = true, value_name = "NAME", env = "ASP_CORE")]
     core: Option<String>,
 
     #[command(subcommand)]
@@ -58,12 +59,12 @@ enum CoreCmd {
     Add {
         /// Profile name, e.g. `work`.
         name: String,
-        /// Base URL of a ClaudeSkillPro API or a kungfu server.
+        /// Base URL of an AgentSkillsPro API or a kungfu server.
         url: String,
         /// `X-API-Key` for a kungfu server.
         #[arg(long)]
         api_key: Option<String>,
-        /// `cspk_` token for a ClaudeSkillPro API.
+        /// `aspk_` token for an AgentSkillsPro API (legacy `cspk_` tokens still work).
         #[arg(long)]
         token: Option<String>,
     },
@@ -80,11 +81,12 @@ enum Commands {
         #[command(subcommand)]
         command: CoreCmd,
     },
-    /// Sign in to ClaudeSkillPro.
+    /// Sign in to AgentSkillsPro.
     Login {
         /// Use an API key instead of the browser flow. For CI, where there is
         /// no browser to approve in.
-        #[arg(long, value_name = "cspk_...", env = "CSP_API_KEY")]
+        /// The legacy `CSP_API_KEY` is still read when `ASP_API_KEY` is unset.
+        #[arg(long, value_name = "aspk_...", env = "ASP_API_KEY")]
         with_key: Option<String>,
         /// Print the plain approval URL without the code embedded.
         #[arg(long)]
@@ -104,7 +106,7 @@ enum Commands {
         /// Restrict to an industry vertical (legal, finance, healthcare…).
         #[arg(long)]
         vertical: Option<String>,
-        /// Only skills carrying a CSP Verified seal.
+        /// Only skills carrying an ASP Verified seal.
         #[arg(long)]
         verified: bool,
         #[arg(long, default_value_t = 20)]
@@ -275,7 +277,10 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<i32> {
     let cli = Cli::parse();
-    let core = cli.core.as_deref();
+    // clap reads ASP_CORE / ASP_API_KEY itself; these fall back to the
+    // legacy: pre-rename CSP_* names, when neither flag nor new variable is set.
+    let core = cli.core.or_else(|| config::env_var("CORE"));
+    let core = core.as_deref();
     match cli.command {
         Commands::Core { command } => match command {
             CoreCmd::List { json } => cores_cmd::list(json).map(|_| 0),
@@ -291,7 +296,10 @@ async fn run() -> Result<i32> {
         Commands::Login {
             with_key,
             no_browser,
-        } => auth::login(with_key, no_browser).await.map(|_| 0),
+        } => {
+            let with_key = with_key.or_else(|| config::env_var("API_KEY"));
+            auth::login(with_key, no_browser).await.map(|_| 0)
+        }
         Commands::Logout => auth::logout().map(|_| 0),
         Commands::Whoami { json } => auth::whoami(core, json).await.map(|_| 0),
         Commands::Search {

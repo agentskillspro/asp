@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::api::{ApiError, Client};
 use crate::core::Kind;
-use crate::skills_dir::{self, Receipt, RECEIPT};
+use crate::skills_dir::{self, Receipt};
 
 /// Exit code for "you need to buy this first".
 ///
@@ -32,7 +32,7 @@ pub async fn install(
     // deleting their work.
     if target.exists() && !skills_dir::is_ours(&target) {
         bail!(
-            "{} already exists and was not installed by claudeskillspro.\n\
+            "{} already exists and was not installed by asp.\n\
              Refusing to overwrite it. Move it aside, or install elsewhere with --dir.",
             target.display()
         );
@@ -105,12 +105,12 @@ pub async fn install(
                 .unwrap_or_else(|_| "a fee".to_string());
             eprintln!("`{slug}` costs {price} and has not been purchased on this workspace.");
             eprintln!();
-            eprintln!("    claudeskillspro buy {slug}");
-            eprintln!("    claudeskillspro buy {slug} --crypto     # 12% off");
+            eprintln!("    asp buy {slug}");
+            eprintln!("    asp buy {slug} --crypto     # 12% off");
             return Ok(EXIT_PAYMENT_REQUIRED);
         }
         Err(ApiError::Unauthorized(_)) => {
-            eprintln!("`{slug}` needs an account. Run `claudeskillspro login` first.");
+            eprintln!("`{slug}` needs an account. Run `asp login` first.");
             return Ok(EXIT_PAYMENT_REQUIRED);
         }
         // Signed in, but the workspace may not have it. Suggesting sign-in here
@@ -204,11 +204,7 @@ fn finish_install(
         dependencies,
         core: Some(core_name.to_string()),
     };
-    std::fs::write(
-        staging.join(RECEIPT),
-        serde_json::to_string_pretty(&receipt)?,
-    )
-    .context("write install receipt")?;
+    skills_dir::write_receipt(&staging, &receipt).context("write install receipt")?;
 
     if target.exists() {
         std::fs::remove_dir_all(target).with_context(|| format!("replace {}", target.display()))?;
@@ -258,7 +254,7 @@ pub async fn purchased(core: Option<&str>, json: bool) -> Result<()> {
     // `entitlements`".
     client.require(crate::core::Capability::Purchase).await?;
     if !client.is_authenticated() {
-        bail!("this needs an account — run `claudeskillspro login` first");
+        bail!("this needs an account — run `asp login` first");
     }
     let ent = client.entitlements().await?;
 
@@ -282,7 +278,7 @@ pub async fn purchased(core: Option<&str>, json: bool) -> Result<()> {
             if installed {
                 String::new()
             } else {
-                format!("   (not installed — claudeskillspro install {slug})")
+                format!("   (not installed — asp install {slug})")
             }
         );
     }
@@ -336,7 +332,7 @@ pub fn list(dir: Option<&Path>, json: bool) -> Result<()> {
         println!("  {name}  {}", r.version);
     }
     for name in &foreign {
-        println!("  {name}  (not installed by claudeskillspro)");
+        println!("  {name}  (not installed by asp)");
     }
     Ok(())
 }
@@ -348,7 +344,7 @@ pub fn uninstall(slug: &str, dir: Option<&Path>) -> Result<()> {
     }
     if !skills_dir::is_ours(&target) {
         bail!(
-            "{} was not installed by claudeskillspro. Refusing to delete it.",
+            "{} was not installed by asp. Refusing to delete it.",
             target.display()
         );
     }

@@ -2,7 +2,7 @@
 //!
 //! One client, two backends:
 //!
-//! - **cloud** — `api.claudeskillspro.com`, the public marketplace.
+//! - **cloud** — `api.agentskillspro.com`, the public marketplace.
 //! - **on-prem** — a self-hosted kungfu server, for orgs whose skills never
 //!   leave their network.
 //!
@@ -20,8 +20,8 @@
 //!
 //! ## Why credentials are per-core
 //!
-//! The two backends authenticate differently — CSP takes
-//! `Authorization: Bearer cspk_…`, a kungfu server takes `X-API-Key`. Storing
+//! The two backends authenticate differently — ASP takes
+//! `Authorization: Bearer aspk_…`, a kungfu server takes `X-API-Key`. Storing
 //! the credential on the profile rather than globally is what stops a
 //! marketplace token being sent to an internal host. That failure would be
 //! silent and would leave a live credential in somebody else's request logs.
@@ -39,9 +39,16 @@ pub const CLOUD: &str = "cloud";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
-    /// `api.claudeskillspro.com` — the marketplace.
+    /// `api.agentskillspro.com` — the marketplace.
+    ///
+    /// Stored as `agentskillspro`. Configs written before the rename say
+    /// `claude-skill-pro` (the old variant's kebab-case name); those must keep
+    /// parsing or every existing profile would be unreadable.
     #[default]
-    ClaudeSkillPro,
+    #[serde(rename = "agentskillspro")]
+    #[serde(alias = "claude-skill-pro")] // legacy: pre-rename serialized kind
+    #[serde(alias = "claudeskillspro")] // legacy: old display spelling
+    AgentSkillsPro,
     /// A self-hosted kungfu server.
     Kungfu,
 }
@@ -56,10 +63,10 @@ impl Kind {
     /// What to tell someone whose credential this kind of core refused.
     pub fn unauthorized_hint(self) -> &'static str {
         match self {
-            Kind::ClaudeSkillPro => "not signed in — run `claudeskillspro login`",
+            Kind::AgentSkillsPro => "not signed in — run `asp login`",
             Kind::Kungfu => {
                 "the kungfu server refused the API key — re-add the core with the right one: \
-                 `claudeskillspro core add <name> <url> --api-key ...`"
+                 `asp core add <name> <url> --api-key ...`"
             }
         }
     }
@@ -67,7 +74,7 @@ impl Kind {
     fn assumed(self) -> Vec<Capability> {
         use Capability::*;
         match self {
-            Kind::ClaudeSkillPro => vec![Search, Install, Publish, Purchase, Rate],
+            Kind::AgentSkillsPro => vec![Search, Install, Publish, Purchase, Rate],
             Kind::Kungfu => vec![Search, Install, Publish, Execute],
         }
     }
@@ -84,7 +91,7 @@ pub enum Capability {
     /// Buying. Cloud only — there is nothing to purchase on a server you own.
     Purchase,
     Rate,
-    /// Running a skill in a sandbox. On-prem only; the CSP API deliberately has
+    /// Running a skill in a sandbox. On-prem only; the ASP API deliberately has
     /// no execute endpoint.
     Execute,
 }
@@ -113,7 +120,8 @@ pub struct Core {
     /// What kind of server it is.
     #[serde(default)]
     pub kind: Kind,
-    /// `cspk_` machine key, for a ClaudeSkillPro core.
+    /// `aspk_` machine key, for an AgentSkillsPro core. legacy: a `cspk_` key
+    /// issued before the rename is stored and sent the same way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     /// `X-API-Key` value, for a kungfu core.
@@ -137,7 +145,7 @@ impl Core {
     pub fn cloud() -> Self {
         Self {
             url: crate::config::api_url(),
-            kind: Kind::ClaudeSkillPro,
+            kind: Kind::AgentSkillsPro,
             token: None,
             api_key: None,
             workspace_id: None,
@@ -166,7 +174,7 @@ impl Core {
     /// remembering.
     pub fn authorize(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match self.kind {
-            Kind::ClaudeSkillPro => match &self.token {
+            Kind::AgentSkillsPro => match &self.token {
                 Some(t) => req.bearer_auth(t),
                 None => req,
             },
@@ -179,7 +187,7 @@ impl Core {
 
     pub fn is_authenticated(&self) -> bool {
         match self.kind {
-            Kind::ClaudeSkillPro => self.token.is_some(),
+            Kind::AgentSkillsPro => self.token.is_some(),
             Kind::Kungfu => self.api_key.is_some(),
         }
     }
@@ -212,9 +220,11 @@ impl Cores {
     /// else cloud.
     pub fn resolve(&self, explicit: Option<&str>) -> Result<(String, Core)> {
         if let Some(name) = explicit {
-            let core = self.profiles.get(name).cloned().with_context(|| {
-                format!("no core called `{name}` — see `claudeskillspro core list`")
-            })?;
+            let core = self
+                .profiles
+                .get(name)
+                .cloned()
+                .with_context(|| format!("no core called `{name}` — see `asp core list`"))?;
             return Ok((name.to_string(), core));
         }
         if let Some(name) = &self.current {
@@ -223,7 +233,7 @@ impl Cores {
             }
             // The selected profile was removed. Say so rather than silently
             // falling back to cloud, which could publish somewhere unintended.
-            bail!("the selected core `{name}` no longer exists — run `claudeskillspro core use <name>`");
+            bail!("the selected core `{name}` no longer exists — run `asp core use <name>`");
         }
         Ok((
             CLOUD.to_string(),
@@ -259,7 +269,7 @@ where
         .collect())
 }
 
-/// The shape kungfu's older `/health` returns. CSP's returns an empty 200, so
+/// The shape kungfu's older `/health` returns. ASP's returns an empty 200, so
 /// the presence of these fields identifies the server.
 #[derive(Debug, Deserialize)]
 struct KungfuHealth {
@@ -289,7 +299,7 @@ pub async fn probe(http: &reqwest::Client, mut core: Core) -> Result<Core> {
                 if let Some(name) = body.core.as_deref() {
                     core.kind = match name {
                         "kungfu" => Kind::Kungfu,
-                        _ => Kind::ClaudeSkillPro,
+                        _ => Kind::AgentSkillsPro,
                     };
                 }
                 let _ = body.version;
@@ -303,7 +313,7 @@ pub async fn probe(http: &reqwest::Client, mut core: Core) -> Result<Core> {
     }
 
     // Older server. Identify it by the shape of /health -- kungfu answers
-    // {status, version}, CSP answers an empty 200 -- and assume the capability
+    // {status, version}, ASP answers an empty 200 -- and assume the capability
     // set that kind is known to have.
     let health = http.get(format!("{}/health", core.url)).send().await;
     match health {
@@ -312,14 +322,14 @@ pub async fn probe(http: &reqwest::Client, mut core: Core) -> Result<Core> {
             core.kind = if is_kungfu {
                 Kind::Kungfu
             } else {
-                Kind::ClaudeSkillPro
+                Kind::AgentSkillsPro
             };
             core.capabilities = core.kind.assumed();
             core.probed_at = Some(now_secs());
             Ok(core)
         }
         Ok(res) => bail!(
-            "{} answered {} — is that a ClaudeSkillPro or kungfu server?",
+            "{} answered {} — is that an AgentSkillsPro or kungfu server?",
             core.url,
             res.status()
         ),
@@ -345,7 +355,7 @@ mod tests {
         let core = Core {
             url: "http://internal".into(),
             kind: Kind::Kungfu,
-            token: Some("cspk_secret".into()),
+            token: Some("aspk_secret".into()),
             api_key: None,
             workspace_id: None,
             capabilities: vec![],
@@ -363,8 +373,8 @@ mod tests {
     #[test]
     fn a_kungfu_key_is_never_sent_to_the_cloud() {
         let core = Core {
-            url: "https://api.claudeskillspro.com".into(),
-            kind: Kind::ClaudeSkillPro,
+            url: "https://api.agentskillspro.com".into(),
+            kind: Kind::AgentSkillsPro,
             token: None,
             api_key: Some("kungfu_secret".into()),
             workspace_id: None,
@@ -373,7 +383,7 @@ mod tests {
         };
         let client = reqwest::Client::new();
         let req = core
-            .authorize(client.get("https://api.claudeskillspro.com/v1/skills"))
+            .authorize(client.get("https://api.agentskillspro.com/v1/skills"))
             .build()
             .unwrap();
         assert!(req.headers().get("x-api-key").is_none());
@@ -384,12 +394,12 @@ mod tests {
     fn each_kind_sends_its_own_credential() {
         let client = reqwest::Client::new();
 
-        let csp = Core {
-            token: Some("cspk_t".into()),
+        let cloud = Core {
+            token: Some("aspk_t".into()),
             ..Core::cloud()
         };
-        let req = csp.authorize(client.get("http://x")).build().unwrap();
-        assert_eq!(req.headers()["authorization"], "Bearer cspk_t");
+        let req = cloud.authorize(client.get("http://x")).build().unwrap();
+        assert_eq!(req.headers()["authorization"], "Bearer aspk_t");
 
         let kf = Core {
             kind: Kind::Kungfu,
@@ -459,5 +469,46 @@ mod tests {
         assert!(!core.probe_is_fresh());
         core.probed_at = Some(now_secs());
         assert!(core.probe_is_fresh());
+    }
+
+    #[test]
+    fn the_cloud_kind_is_stored_as_agentskillspro() {
+        #[derive(Serialize)]
+        struct W {
+            kind: Kind,
+        }
+        let out = toml::to_string(&W {
+            kind: Kind::AgentSkillsPro,
+        })
+        .unwrap();
+        assert_eq!(out.trim(), r#"kind = "agentskillspro""#);
+    }
+
+    #[test]
+    fn a_profile_written_before_the_rename_still_parses() {
+        // legacy: what the CLI wrote while the variant was `ClaudeSkillPro`.
+        for old in ["claude-skill-pro", "claudeskillspro"] {
+            let raw = format!("url = \"https://api.example\"\nkind = \"{old}\"\n");
+            let core: Core = toml::from_str(&raw).unwrap();
+            assert_eq!(core.kind, Kind::AgentSkillsPro, "kind = {old}");
+        }
+        let core: Core = toml::from_str("url = \"x\"\nkind = \"kungfu\"\n").unwrap();
+        assert_eq!(core.kind, Kind::Kungfu);
+    }
+
+    #[test]
+    fn a_token_issued_before_the_rename_is_still_sent() {
+        // legacy: servers still resolve `cspk_` keys, so the CLI must not
+        // filter on the prefix.
+        let client = reqwest::Client::new();
+        for token in ["aspk_new", "cspk_old"] {
+            let core = Core {
+                token: Some(token.into()),
+                ..Core::cloud()
+            };
+            assert!(core.is_authenticated());
+            let req = core.authorize(client.get("http://x")).build().unwrap();
+            assert_eq!(req.headers()["authorization"], format!("Bearer {token}"));
+        }
     }
 }

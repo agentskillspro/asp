@@ -26,7 +26,21 @@ use anyhow::{Context, Result};
 /// Its presence is what makes an install reversible and re-runnable: it records
 /// that *we* put the directory there, so uninstall knows what it may delete and
 /// install knows what it may replace.
-pub const RECEIPT: &str = ".claudeskillspro.json";
+pub const RECEIPT: &str = ".agentskillspro.json";
+
+/// Receipt names written by older releases. Still recognised everywhere a
+/// receipt is read, and replaced by [`RECEIPT`] the next time one is written.
+const LEGACY_RECEIPTS: &[&str] = &[
+    ".claudeskillspro.json", // legacy: pre-rename receipt name
+];
+
+/// The receipt file present in `dir`, current name first.
+fn receipt_path(dir: &Path) -> Option<PathBuf> {
+    std::iter::once(RECEIPT)
+        .chain(LEGACY_RECEIPTS.iter().copied())
+        .map(|name| dir.join(name))
+        .find(|p| p.is_file())
+}
 
 /// What we recorded when installing a skill.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -57,13 +71,20 @@ pub struct Receipt {
     pub core: Option<String>,
 }
 
-/// Rewrite a skill's receipt in place.
+/// Write a skill's receipt, replacing any older-named one.
 pub fn write_receipt(dir: &Path, receipt: &Receipt) -> Result<()> {
     std::fs::write(
         dir.join(RECEIPT),
         serde_json::to_string_pretty(receipt).context("serialise receipt")?,
     )
-    .with_context(|| format!("write {}", dir.join(RECEIPT).display()))
+    .with_context(|| format!("write {}", dir.join(RECEIPT).display()))?;
+    for old in LEGACY_RECEIPTS {
+        let old = dir.join(old);
+        if old.is_file() {
+            std::fs::remove_file(&old).with_context(|| format!("remove {}", old.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Resolve the directory skills are installed into.
@@ -87,7 +108,7 @@ pub fn resolve(explicit: Option<&Path>) -> Result<PathBuf> {
 
 /// Read the receipt for an installed skill, if there is one.
 pub fn read_receipt(dir: &Path) -> Option<Receipt> {
-    let raw = std::fs::read_to_string(dir.join(RECEIPT)).ok()?;
+    let raw = std::fs::read_to_string(receipt_path(dir)?).ok()?;
     serde_json::from_str(&raw).ok()
 }
 
@@ -96,7 +117,7 @@ pub fn read_receipt(dir: &Path) -> Option<Receipt> {
 /// A directory with no receipt is somebody's own work — hand-written, or copied
 /// in from somewhere else — and must never be overwritten or deleted by us.
 pub fn is_ours(dir: &Path) -> bool {
-    dir.join(RECEIPT).is_file()
+    receipt_path(dir).is_some()
 }
 
 #[cfg(test)]
@@ -126,5 +147,64 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join(RECEIPT), "not json at all").unwrap();
         assert!(read_receipt(tmp.path()).is_none());
+    }
+
+    fn receipt(version: &str) -> Receipt {
+        Receipt {
+            slug: "a".into(),
+            version: version.into(),
+            installed_at: "2026-01-01T00:00:00Z".into(),
+            sha256: None,
+            pinned: false,
+            dependencies: vec![],
+            core: None,
+        }
+    }
+
+    const OLD: &str = ".claudeskillspro.json"; // legacy: pre-rename receipt name
+
+    #[test]
+    fn a_receipt_written_before_the_rename_is_recognised() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(OLD),
+            serde_json::to_string(&receipt("1.0.0")).unwrap(),
+        )
+        .unwrap();
+        assert!(is_ours(tmp.path()));
+        assert_eq!(read_receipt(tmp.path()).unwrap().version, "1.0.0");
+    }
+
+    #[test]
+    fn writing_a_receipt_migrates_the_old_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(OLD),
+            serde_json::to_string(&receipt("1.0.0")).unwrap(),
+        )
+        .unwrap();
+        write_receipt(tmp.path(), &receipt("1.1.0")).unwrap();
+        assert!(tmp.path().join(RECEIPT).is_file());
+        assert!(
+            !tmp.path().join(OLD).exists(),
+            "the old receipt is replaced"
+        );
+        assert_eq!(read_receipt(tmp.path()).unwrap().version, "1.1.0");
+    }
+
+    #[test]
+    fn the_current_receipt_wins_over_a_stale_old_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(OLD),
+            serde_json::to_string(&receipt("1.0.0")).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join(RECEIPT),
+            serde_json::to_string(&receipt("2.0.0")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read_receipt(tmp.path()).unwrap().version, "2.0.0");
     }
 }

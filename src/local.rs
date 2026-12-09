@@ -68,8 +68,8 @@ pub fn new(name: &str, output: Option<&Path>) -> Result<()> {
     println!();
     println!("Next:");
     println!("  1. Replace the `description:` — it decides whether the skill ever fires.");
-    println!("  2. claudeskillspro verify {}", dir.display());
-    println!("  3. claudeskillspro scan {}", dir.display());
+    println!("  2. asp verify {}", dir.display());
+    println!("  3. asp scan {}", dir.display());
     Ok(())
 }
 
@@ -220,7 +220,7 @@ pub async fn doctor(core: Option<&str>, json: bool) -> Result<()> {
         return Ok(());
     }
 
-    println!("claudeskillspro {}", env!("CARGO_PKG_VERSION"));
+    println!("asp {}", env!("CARGO_PKG_VERSION"));
     println!();
     match &skills {
         Some(d) => println!("skills dir   {}  ({installed} installed)", d.display()),
@@ -456,7 +456,7 @@ mod tests {
     /// somewhere else, which is the wrong answer given confidently.
     #[test]
     fn a_path_that_exists_is_used_as_a_path() {
-        let dir = std::env::temp_dir().join(format!("csp-arg-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("asp-arg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let got = resolve_skill_arg(&dir).unwrap();
         assert_eq!(got, dir);

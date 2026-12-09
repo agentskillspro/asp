@@ -16,7 +16,7 @@ pub async fn search(
     json: bool,
 ) -> Result<()> {
     if query.trim().is_empty() {
-        bail!("what should I search for? e.g. `claudeskillspro search contract review`");
+        bail!("what should I search for? e.g. `asp search contract review`");
     }
 
     let client = Client::resolve(core)?;
@@ -48,7 +48,7 @@ pub async fn search(
     // Name the core. With both a cloud and an on-prem profile configured,
     // "nothing matched" is ambiguous unless you know which catalogue was asked.
     println!(
-        "{} result(s) from `{}`. Install one with:  claudeskillspro install <slug>",
+        "{} result(s) from `{}`. Install one with:  asp install <slug>",
         hits.len(),
         client.core_name()
     );
@@ -78,9 +78,9 @@ pub async fn show(core: Option<&str>, slug: &str, json: bool) -> Result<()> {
     println!("quality    {}/100", s.quality);
     println!();
     if s.price_cents == 0 {
-        println!("    claudeskillspro install {}", s.slug);
+        println!("    asp install {}", s.slug);
     } else {
-        println!("    claudeskillspro buy {}", s.slug);
+        println!("    asp buy {}", s.slug);
     }
     Ok(())
 }

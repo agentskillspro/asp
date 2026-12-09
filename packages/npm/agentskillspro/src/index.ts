@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Launcher for the native `claudeskillspro` binary.
+ * Launcher for the native `asp` binary (the AgentSkillsPro CLI).
  *
  * The binary ships as five per-platform npm packages listed in
  * `optionalDependencies`; npm installs only the one matching the host's `os` and
@@ -45,12 +45,12 @@ function getBinaryPath(): string {
     console.error("Prebuilt binaries exist for: linux-x64, linux-arm64, darwin-x64, darwin-arm64, win32-x64");
     console.error("");
     console.error("Build from source instead:");
-    console.error("  cargo install claudeskillspro");
+    console.error("  cargo install agentskillspro");
     process.exit(1);
   }
 
-  const packageName = `@claudeskillspro/cli-${platform}-${arch}`;
-  const binaryName = process.platform === "win32" ? "claudeskillspro.exe" : "claudeskillspro";
+  const packageName = `@agentskillspro/cli-${platform}-${arch}`;
+  const binaryName = process.platform === "win32" ? "asp.exe" : "asp";
 
   const packagePath = resolvePackage(packageName);
   if (packagePath) {
@@ -74,10 +74,10 @@ function getBinaryPath(): string {
   console.error("--no-optional, or the package was copied between machines with different");
   console.error("architectures. Reinstall:");
   console.error("");
-  console.error("  npm uninstall -g claudeskillspro && npm install -g claudeskillspro");
+  console.error("  npm uninstall -g agentskillspro && npm install -g agentskillspro");
   console.error("");
   console.error("Or build from source:");
-  console.error("  cargo install claudeskillspro");
+  console.error("  cargo install agentskillspro");
   process.exit(1);
 }
 
