@@ -1,0 +1,39 @@
+name: Install Rust
+description: >
+  Install an exact Rust toolchain with rustup and make it the default. No
+  third-party action: rustup ships on GitHub's hosted images.
+inputs:
+  toolchain:
+    description: Exact toolchain version, e.g. 1.100.1
+    required: true
+  targets:
+    description: Extra targets, space-separated
+    required: false
+    default: ''
+  components:
+    description: Extra components, space-separated
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        TARGETS: ${{ inputs.targets }}
+        COMPONENTS: ${{ inputs.components }}
+      run: |
+        set -euo pipefail
+        if ! command -v rustup >/dev/null; then
+          # Not expected on hosted runners; the official installer otherwise.
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+        fi
+        args=(--profile minimal --no-self-update)
+        for t in $TARGETS; do args+=(--target "$t"); done
+        for c in $COMPONENTS; do args+=(--component "$c"); done
+        rustup toolchain install "$TOOLCHAIN" "${args[@]}"
+        rustup default "$TOOLCHAIN"
+        rustc --version

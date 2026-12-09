@@ -8,6 +8,9 @@ updates:
       cargo-minor-and-patch:
         update-types: [minor, patch]
 
+  # Actions are pinned to commit SHAs with a version comment; Dependabot
+  # updates both. Not covered: RUST_TOOLCHAIN in ci.yml/release.yml, the
+  # Alpine and actionlint image digests, .github/zigbuild-requirements.txt.
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -16,10 +19,12 @@ updates:
       actions:
         patterns: ["*"]
 
+  # The launcher's build tooling (TypeScript, @types/node). @types/node stays
+  # on 18.x, the oldest Node the launcher supports (engines.node).
   - package-ecosystem: npm
     directory: /packages/npm/agentskillspro
     schedule:
       interval: weekly
     ignore:
-      # Published by this repo's release workflow in lockstep with the wrapper.
-      - dependency-name: "@agentskillspro/asp-*"
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
