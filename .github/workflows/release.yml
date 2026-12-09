@@ -160,11 +160,14 @@ jobs:
       # locked dependency set.
       - name: Build
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            cargo zigbuild --locked --release --target "$TARGET"
-          else
-            cargo build --locked --release --target "$TARGET"
-          fi
+          case $RUNNER_OS in
+            Linux) cargo zigbuild --locked --release --target "$TARGET" ;;
+            # Link the C runtime statically too, so asp.exe does not need the
+            # Visual C++ redistributable (vcruntime140.dll).
+            Windows) RUSTFLAGS="-C target-feature=+crt-static" \
+              cargo build --locked --release --target "$TARGET" ;;
+            *) cargo build --locked --release --target "$TARGET" ;;
+          esac
 
       - name: Check the binary reports the release version
         run: |
