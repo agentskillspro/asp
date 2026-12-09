@@ -293,7 +293,7 @@ async fn run() -> Result<i32> {
             no_browser,
         } => auth::login(with_key, no_browser).await.map(|_| 0),
         Commands::Logout => auth::logout().map(|_| 0),
-        Commands::Whoami { json } => auth::whoami(json).await.map(|_| 0),
+        Commands::Whoami { json } => auth::whoami(core, json).await.map(|_| 0),
         Commands::Search {
             query,
             vertical,

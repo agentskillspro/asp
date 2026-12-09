@@ -30,7 +30,7 @@ pub async fn buy(core: Option<&str>, slug: &str, crypto: bool, no_install: bool)
 
     let res = match client.purchase(slug, crypto).await {
         Ok(r) => r,
-        Err(ApiError::Unauthorized) => bail!("not signed in — run `claudeskillspro login`"),
+        Err(ApiError::Unauthorized(_)) => bail!("not signed in — run `claudeskillspro login`"),
         Err(ApiError::Forbidden(msg)) => bail!("{msg}"),
         Err(ApiError::Conflict(_)) => bail!(
             "the slug `{slug}` is already listed on this server.\n\n    \

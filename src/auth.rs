@@ -90,10 +90,43 @@ pub fn logout() -> Result<()> {
     Ok(())
 }
 
-/// Who the stored credential belongs to.
-pub async fn whoami(json: bool) -> Result<()> {
-    let cfg = config::load()?;
-    if cfg.token.is_none() {
+/// Who the stored credential belongs to, on the selected core.
+///
+/// A kungfu server has no notion of accounts -- it takes one shared API key --
+/// so there is nobody to ask about. It used to send the marketplace session
+/// request there anyway whenever an on-prem core was selected, and report the
+/// resulting 404 as "no skill called `session`".
+pub async fn whoami(core: Option<&str>, json: bool) -> Result<()> {
+    let client = Client::resolve(core)?;
+
+    if client.core_kind() == crate::core::Kind::Kungfu {
+        let signed_in = client.is_authenticated();
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "core": client.core_name(),
+                    "kind": "kungfu",
+                    "url": client.core_url(),
+                    "signed_in": signed_in,
+                    "principal": if signed_in { Some("api_key") } else { None },
+                }))?
+            );
+        } else {
+            println!("core:       {} (kungfu, {})", client.core_name(), client.core_url());
+            println!(
+                "credential: {}",
+                if signed_in {
+                    "X-API-Key (a kungfu server has no per-user accounts)"
+                } else {
+                    "none — re-add the core with --api-key"
+                }
+            );
+        }
+        return Ok(());
+    }
+
+    if !client.is_authenticated() {
         if json {
             println!("{}", serde_json::json!({ "signed_in": false }));
         } else {
@@ -102,7 +135,6 @@ pub async fn whoami(json: bool) -> Result<()> {
         return Ok(());
     }
 
-    let client = Client::resolve(None)?;
     let session = client.session().await?;
 
     if json {

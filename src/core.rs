@@ -53,6 +53,17 @@ impl Kind {
     /// A CLI that only worked against servers upgraded in lockstep with it would
     /// be useless the day it shipped, so an unknown-but-identifiable server gets
     /// the capability set its kind is known to have.
+    /// What to tell someone whose credential this kind of core refused.
+    pub fn unauthorized_hint(self) -> &'static str {
+        match self {
+            Kind::ClaudeSkillPro => "not signed in — run `claudeskillspro login`",
+            Kind::Kungfu => {
+                "the kungfu server refused the API key — re-add the core with the right one: \
+                 `claudeskillspro core add <name> <url> --api-key ...`"
+            }
+        }
+    }
+
     fn assumed(self) -> Vec<Capability> {
         use Capability::*;
         match self {

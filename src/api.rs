@@ -64,9 +64,11 @@ pub enum ApiError {
     /// failure: `install` turns it into a purchase suggestion.
     #[error("`{0}` has not been purchased on this workspace")]
     PaymentRequired(String),
-    /// No credential, or a rejected one.
-    #[error("not signed in — run `claudeskillspro login`")]
-    Unauthorized,
+    /// No credential, or a rejected one. Carries the core's kind because the
+    /// fix differs: `login` only ever signs in to the marketplace, so telling
+    /// someone with a wrong kungfu API key to run it sends them nowhere.
+    #[error("{}", .0.unauthorized_hint())]
+    Unauthorized(Kind),
     /// The name is already taken.
     ///
     /// Its own variant because the fix is "pick another name", which no other
@@ -201,6 +203,7 @@ impl Client {
 
     /// Map a response to the errors callers actually branch on.
     async fn decode<T: for<'de> Deserialize<'de>>(
+        &self,
         res: reqwest::Response,
         what: &str,
     ) -> Result<T, ApiError> {
@@ -213,7 +216,7 @@ impl Client {
         }
         let body = res.text().await.unwrap_or_default();
         Err(match status.as_u16() {
-            401 => ApiError::Unauthorized,
+            401 => ApiError::Unauthorized(self.core.kind),
             403 => ApiError::Forbidden(format!(
                 "this workspace is not allowed to {what}. \
                  The credential is valid — the plan does not include it. \
@@ -265,7 +268,7 @@ impl Client {
             r = r.query(&[("verified", "true")]);
         }
         let res = r.send().await.map_err(|e| ApiError::Other(e.into()))?;
-        Self::decode(res, "search").await
+        self.decode(res, "search").await
     }
 
     /// Every skill a kungfu server knows about, mapped onto [`Skill`].
@@ -289,7 +292,7 @@ impl Client {
             .send()
             .await
             .map_err(|e| ApiError::Other(e.into()))?;
-        let raw: Vec<KungfuSkill> = Self::decode(res, "skills").await?;
+        let raw: Vec<KungfuSkill> = self.decode(res, "skills").await?;
         Ok(raw
             .into_iter()
             .map(|k| Skill {
@@ -320,7 +323,7 @@ impl Client {
             .send()
             .await
             .map_err(|e| ApiError::Other(e.into()))?;
-        Self::decode(res, slug).await
+        self.decode(res, slug).await
     }
 
     pub async fn download(&self, slug: &str) -> Result<Download, ApiError> {
@@ -329,7 +332,7 @@ impl Client {
             .send()
             .await
             .map_err(|e| ApiError::Other(e.into()))?;
-        Self::decode(res, slug).await
+        self.decode(res, slug).await
     }
 
     pub async fn entitlements(&self) -> Result<serde_json::Value, ApiError> {
@@ -338,7 +341,7 @@ impl Client {
             .send()
             .await
             .map_err(|e| ApiError::Other(e.into()))?;
-        Self::decode(res, "entitlements").await
+        self.decode(res, "entitlements").await
     }
 
     pub async fn purchase(&self, slug: &str, crypto: bool) -> Result<serde_json::Value, ApiError> {
@@ -352,7 +355,7 @@ impl Client {
             .send()
             .await
             .map_err(|e| ApiError::Other(e.into()))?;
-        Self::decode(res, slug).await
+        self.decode(res, slug).await
     }
 
     pub async fn session(&self) -> Result<serde_json::Value, ApiError> {
@@ -361,7 +364,7 @@ impl Client {
             .send()
             .await
             .map_err(|e| ApiError::Other(e.into()))?;
-        Self::decode(res, "session").await
+        self.decode(res, "session").await
     }
 
     pub async fn publish(&self, body: serde_json::Value) -> Result<serde_json::Value, ApiError> {
@@ -371,7 +374,7 @@ impl Client {
             .send()
             .await
             .map_err(|e| ApiError::Other(e.into()))?;
-        Self::decode(res, "publish").await
+        self.decode(res, "publish").await
     }
 
     /// Ask where to upload a listing's bundle.
@@ -381,7 +384,7 @@ impl Client {
             .send()
             .await
             .map_err(|e| ApiError::Other(e.into()))?;
-        Self::decode(res, "request a bundle upload URL").await
+        self.decode(res, "request a bundle upload URL").await
     }
 
     /// PUT the bundle straight at object storage.
@@ -415,7 +418,7 @@ impl Client {
             .send()
             .await
             .map_err(|e| ApiError::Other(e.into()))?;
-        Self::decode(res, "confirm the bundle").await
+        self.decode(res, "confirm the bundle").await
     }
 
     /// Run a skill on a kungfu server.
@@ -436,7 +439,7 @@ impl Client {
             .send()
             .await
             .map_err(|e| ApiError::Other(e.into()))?;
-        Self::decode(res, skill).await
+        self.decode(res, skill).await
     }
 
     /// Every file of a skill, fetched from a kungfu server.
@@ -482,7 +485,7 @@ impl Client {
             .send()
             .await
             .map_err(|e| ApiError::Other(e.into()))?;
-        let details: Details = Self::decode(res, slug).await?;
+        let details: Details = self.decode(res, slug).await?;
 
         let mut out = Vec::new();
 

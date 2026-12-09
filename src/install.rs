@@ -109,7 +109,7 @@ pub async fn install(
             eprintln!("    claudeskillspro buy {slug} --crypto     # 12% off");
             return Ok(EXIT_PAYMENT_REQUIRED);
         }
-        Err(ApiError::Unauthorized) => {
+        Err(ApiError::Unauthorized(_)) => {
             eprintln!("`{slug}` needs an account. Run `claudeskillspro login` first.");
             return Ok(EXIT_PAYMENT_REQUIRED);
         }
