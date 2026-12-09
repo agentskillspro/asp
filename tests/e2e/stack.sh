@@ -7,7 +7,7 @@
 # free port, an optional kungfu server, and an isolated HOME for the CLI.
 # Everything it starts is torn down by the EXIT trap it installs.
 #
-# Inputs (all optional): CLI_DIR, API_DIR, KUNGFU_DIR, PG_PORT, E2E_S3, E2E_SIGN,
+# Inputs: API_DIR (required), and optionally CLI_DIR, KUNGFU_DIR, PG_PORT, E2E_S3, E2E_SIGN,
 # SKIP_BUILD, KEEP, STACK_PROJECT (compose project name, default asp-e2e).
 # See tests/e2e/run.sh for what each one means.
 
@@ -15,7 +15,7 @@ set -euo pipefail
 
 STACK_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CLI_DIR=${CLI_DIR:-$(cd "$STACK_HERE/../.." && pwd)}
-API_DIR=${API_DIR:-$(cd "$CLI_DIR/.." && pwd)/api-claudeskillspro-com} # local checkout name
+API_DIR=${API_DIR:-} # the AgentSkillsPro API source; required (not public)
 KUNGFU_DIR=${KUNGFU_DIR:-/tmp/kungfu-e2e}
 PG_PORT=${PG_PORT:-55434}
 SKIP_BUILD=${SKIP_BUILD:-0}
@@ -28,6 +28,7 @@ fi
 for tool in cargo docker curl jq python3 zstd tar openssl; do
   command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 2; }
 done
+[[ -n "$API_DIR" ]] || { echo "set API_DIR to a checkout of the AgentSkillsPro API source (maintainers only)" >&2; exit 2; }
 [[ -d "$API_DIR" ]] || { echo "API_DIR not found: $API_DIR (the AgentSkillsPro API source; set API_DIR)" >&2; exit 2; }
 if [[ -d "$KUNGFU_DIR" ]]; then
   HAVE_KUNGFU=1

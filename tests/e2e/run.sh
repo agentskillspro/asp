@@ -15,12 +15,11 @@
 # (console mail driver), and no Stripe key is set (the mock provider is used).
 #
 # Usage:
-#   tests/e2e/run.sh
+#   API_DIR=/path/to/api tests/e2e/run.sh
 #
-# Environment (all optional):
+# Environment (API_DIR is required, the rest optional):
 #   CLI_DIR      this repo                        (default: two levels up from here)
-#   API_DIR      the AgentSkillsPro API source    (default: $CLI_DIR/../api-claudeskillspro-com,
-#                the maintainers' local checkout name)
+#   API_DIR      the AgentSkillsPro API source (required; it is not public)
 #   KUNGFU_DIR   a kungfu checkout to build/run   (default: /tmp/kungfu-e2e -- a git
 #                worktree, so a kungfu repo someone is editing is never touched:
 #                  git -C ../kungfu worktree add --detach /tmp/kungfu-e2e release/v0.1)

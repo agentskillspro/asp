@@ -11,7 +11,7 @@
 # renderer prints as `~`, the way your own home directory would read.
 #
 # Needs what tests/e2e/run.sh needs (the AgentSkillsPro API source in API_DIR,
-# docker, cargo, jq, curl, python3), plus `script` (util-linux) and `uv`.
+# docker, cargo, jq, curl, python3), plus `script` (util-linux).
 #
 # Usage: scripts/screenshots.sh            # writes docs/screenshots/*.svg
 set -euo pipefail
@@ -94,10 +94,10 @@ echo "  shot login: asp login (approved as you@example.com)"
 
 log "screenshots: marketplace"
 shot publish "Publish it" -- publish ./release-notes
-shot search "Find skills" -- search release notes
+shot search "Find skills" -- search note
 shot show "Everything about one skill" -- show release-notes
 shot install "Install, verified" -- install release-notes
 shot list "What is installed" -- list
 
 log "render"
-uv run --quiet --script "$ROOT/scripts/render_screenshots.py" "$CAP" "$OUT_DIR" "$HOME"
+python3 "$ROOT/scripts/render_screenshots.py" "$CAP" "$OUT_DIR" "$HOME"
