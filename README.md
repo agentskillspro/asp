@@ -151,7 +151,7 @@ Browsing and installing free skills need no account at all.
 |---|---|
 | 0 | fine |
 | 1 | something failed |
-| 3 | the skill needs buying first — `claudeskillspro buy <slug>` |
+| 3 | the skill needs buying first — `claudeskillspro buy <slug>` — or a purchase is still pending |
 | 4 | `scan` found something critical |
 | 5 | the skill ran and failed (as opposed to not running) |
 

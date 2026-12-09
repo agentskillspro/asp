@@ -32,27 +32,58 @@ pub async fn buy(core: Option<&str>, slug: &str, crypto: bool, no_install: bool)
         Ok(r) => r,
         Err(ApiError::Unauthorized(_)) => bail!("not signed in — run `claudeskillspro login`"),
         Err(ApiError::Forbidden(msg)) => bail!("{msg}"),
-        Err(ApiError::Conflict(_)) => bail!(
-            "the slug `{slug}` is already listed on this server.\n\n    \
-             The slug comes from the `name:` in SKILL.md — change it there and \
-             publish again."
-        ),
+        // The server answers 409 when the workspace already owns the skill,
+        // rather than opening a second checkout for it. That is good news, not
+        // a failure: go straight to installing.
+        Err(ApiError::Conflict(_)) => {
+            println!("This workspace already owns `{slug}`.");
+            return if no_install {
+                Ok(0)
+            } else {
+                install::install(core, slug, None, false).await
+            };
+        }
         Err(e) => return Err(e.into()),
     };
 
-    if let Some(url) = res["url"].as_str().or_else(|| res["checkout_url"].as_str()) {
+    // The checkout URL is nested under `checkout`; reading only top-level keys
+    // printed nothing at all, so `buy` finished silently with no way to pay.
+    let url = res["checkout"]["url"]
+        .as_str()
+        .or_else(|| res["url"].as_str())
+        .or_else(|| res["checkout_url"].as_str());
+    if let Some(url) = url {
         println!("Complete the purchase here:");
         println!();
         println!("    {url}");
         println!();
     }
     if let Some(d) = res.get("discount").filter(|d| !d.is_null()) {
-        println!("Crypto discount applied: {d}");
+        let cents = |k: &str| d[k].as_i64().map(|c| format!("${:.2}", c as f64 / 100.0));
+        match (cents("list_cents"), cents("crypto_cents")) {
+            (Some(list), Some(paid)) => println!("Crypto discount applied: {list} -> {paid}"),
+            _ => println!("Crypto discount applied: {d}"),
+        }
     }
 
-    // The mock providers settle immediately, so an entitlement usually exists by
-    // now. Against real Stripe it will not, and the install below will report
-    // 402 — which is the honest outcome, not a bug.
+    // The entitlement is granted by the payment provider's webhook when the
+    // payment settles, not by this response. Installing now would only meet a
+    // 402 and tell the buyer to `buy` again -- a loop that ends in a second
+    // purchase. Say what is actually happening instead.
+    if res["status"].as_str() == Some("pending") {
+        if let Some(id) = res["purchase_id"].as_str() {
+            println!("Purchase {id} is pending.");
+        }
+        println!(
+            "`{slug}` unlocks when the payment settles. Then:\n\n    claudeskillspro install {slug}"
+        );
+        return Ok(if no_install {
+            0
+        } else {
+            install::EXIT_PAYMENT_REQUIRED
+        });
+    }
+
     if no_install {
         return Ok(0);
     }
