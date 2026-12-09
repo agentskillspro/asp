@@ -11,11 +11,27 @@ pub fn list(json: bool) -> Result<()> {
     let (current, _) = cores.resolve(None).unwrap_or((CLOUD.into(), Core::cloud()));
 
     if json {
+        // Never the credentials themselves. `--json` output is made to be piped
+        // into scripts and CI logs, and this used to print every stored cspk_
+        // token and kungfu API key in the clear. Say whether one is held instead.
+        let redacted: serde_json::Map<String, serde_json::Value> = cores
+            .profiles
+            .iter()
+            .map(|(name, core)| {
+                let mut v = serde_json::to_value(core).unwrap_or_default();
+                if let Some(obj) = v.as_object_mut() {
+                    obj.remove("token");
+                    obj.remove("api_key");
+                    obj.insert("signed_in".into(), core.is_authenticated().into());
+                }
+                (name.clone(), v)
+            })
+            .collect();
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "current": current,
-                "cores": cores.profiles,
+                "cores": redacted,
             }))?
         );
         return Ok(());
@@ -100,10 +116,12 @@ pub async fn add(
         })
         .collect();
 
+    // Adding a core does not select it. It used to, whenever nothing had been
+    // selected explicitly -- which is the normal state for someone using the
+    // default cloud core -- so `core add work ...` silently redirected every
+    // later `publish` and `install` to a different server. Selecting is
+    // `core use`, as the README says.
     cfg.cores.profiles.insert(name.to_string(), probed);
-    if cfg.cores.current.is_none() {
-        cfg.cores.current = Some(name.to_string());
-    }
     config::save(&cfg)?;
 
     println!(
@@ -114,6 +132,7 @@ pub async fn add(
         }
     );
     println!("supports: {}", caps.join(", "));
+    println!("Use it with `--core {name}`, or make it the default with `claudeskillspro core use {name}`.");
     Ok(())
 }
 
