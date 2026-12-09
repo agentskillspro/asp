@@ -451,15 +451,17 @@ check kungfu "pin" 0 --out "Pinned" -- pin echo-test
 check kungfu "list shows the pin" 0 --json '.installed[] | select(.slug == "echo-test") | .pinned == true' -- list --json
 
 # Publish a new version on the server.
-sed -i '0,/^description:/s//metadata:\n  version: "1.1.0"\n&/' "$KF_ROOT/skills/echo-test/SKILL.md"
+# Bump the top-level version (it takes precedence over metadata.version)
+if grep -q '^version:' "$KF_ROOT/skills/echo-test/SKILL.md"; then
+  sed -i 's/^version:.*/version: "1.1.0"/' "$KF_ROOT/skills/echo-test/SKILL.md"
+else
+  sed -i '0,/^description:/s//version: "1.1.0"\n&/' "$KF_ROOT/skills/echo-test/SKILL.md"
+fi
 sleep 2 # kungfu hot-reloads after a 500ms debounce
 if curl -sf -H "X-API-Key: $KF_KEY" "$KF_URL/v1/skills" | jq -e '.[] | select(.name == "echo-test") | .version == "1.1.0"' >/dev/null; then
   record PASS kungfu "server picks up the new version (hot reload)" ""
 else
-  record XFAIL kungfu "server picks up the new version (hot reload)" \
-    "kungfu bug: hot reload updates a detached copy of the registry; restarting kungfu"
-  kill "$KF_PID"; wait "$KF_PID" 2>/dev/null || true
-  start_kungfu
+  record FAIL kungfu "server picks up the new version (hot reload)" "GET /v1/skills still reports the old version"
 fi
 check kungfu "upgrade skips the pin" 0 --out "pinned, skipped" -- --core kf upgrade --dry-run
 check kungfu "unpin" 0 --out "Unpinned" -- unpin echo-test
@@ -498,14 +500,14 @@ check kungfu "default core now kf" 0 --json '.core.name == "kf"' -- doctor --jso
 check -    "logout" 0 --out "Signed out" -- logout
 check cloud "signed out again" 0 --json '.signed_in == false' -- --core cloud whoami --json
 
-# ================================================================ known kungfu issues (reported, not failed)
+# ================================================================ kungfu fixtures
 
-log "known kungfu issues"
+log "kungfu fixtures"
 for s in echo-wasm logger-demo; do
   if curl -sf -H "X-API-Key: $KF_KEY" "$KF_URL/v1/skills" | jq -e --arg s "$s" 'map(.name) | index($s)' >/dev/null; then
     record PASS kungfu "fixture $s loads" ""
   else
-    record XFAIL kungfu "fixture $s loads" "kungfu bug: shipped fixture has no SKILL.md frontmatter"
+    record FAIL kungfu "fixture $s loads" "skill missing from GET /v1/skills"
   fi
 done
 
