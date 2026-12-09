@@ -34,9 +34,14 @@
 #   KEEP         1 to leave the run directory (logs, isolated HOME) behind
 #
 # Postgres: if the `asp-e2e` compose project is already up it is reused and left
-# running; otherwise it is started and torn down (`down -v`) at the end. Either
-# way each run gets its OWN database, created and dropped here, so runs never
-# see each other's data and a dev database in the same container is untouched.
+# running; otherwise it is started and torn down at the end. Either way each run
+# gets its OWN database, created and dropped here, so runs never see each other's
+# data and a dev database in the same container is untouched.
+#
+# Postgres (when started here) and MinIO keep their data on a tmpfs, not on the
+# host disk: it is throwaway, and MinIO refuses writes (507 Insufficient Storage)
+# when the drive under it is nearly full, which would fail every publish check
+# for a reason that has nothing to do with the code under test.
 #
 # Exit status: 0 when every check passed, 1 otherwise. Checks marked XFAIL are
 # known bugs in a component this repo does not own; they are reported, not
@@ -72,6 +77,16 @@ RUN_ID=$(date +%Y%m%d%H%M%S)_$$
 RUN_DIR=$(mktemp -d "/tmp/asp-e2e-run.XXXXXX")
 DB_NAME="asp_e2e_${RUN_ID}"
 COMPOSE_FILE="$API_DIR/docker-compose.dev.yml"
+# Layered over the API's dev compose file: Postgres data on a tmpfs, replacing
+# its named volume.
+COMPOSE_TMPFS="$RUN_DIR/docker-compose.tmpfs.yml"
+cat >"$COMPOSE_TMPFS" <<'YAML'
+services:
+  postgres:
+    volumes: !reset []
+    tmpfs:
+      - /var/lib/postgresql/data:size=1g
+YAML
 STARTED_PG=0
 VOLUME_EXISTED=0
 API_PID=""
@@ -80,7 +95,7 @@ MINIO_NAME=""
 
 log() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 
-compose() { docker compose -p "$PROJECT" -f "$COMPOSE_FILE" "$@"; }
+compose() { docker compose -p "$PROJECT" -f "$COMPOSE_FILE" -f "$COMPOSE_TMPFS" "$@"; }
 
 psql_admin() { compose exec -T postgres psql -v ON_ERROR_STOP=1 -U asp -d asp -qAt -c "$1"; }
 
@@ -92,14 +107,14 @@ teardown() {
   [[ -n "$KF_PID" ]] && kill "$KF_PID" 2>/dev/null && wait "$KF_PID" 2>/dev/null
   [[ -n "$MINIO_NAME" ]] && docker rm -f "$MINIO_NAME" >/dev/null 2>&1
   if [[ $STARTED_PG == 1 && $VOLUME_EXISTED == 1 ]]; then
-    # Started here, but on a volume that predates this run -- somebody's dev
-    # data. Stop the container; never delete the volume.
+    # Started here, but a volume by that name predates this run. The data was
+    # on a tmpfs, so the volume was never used; leave it alone all the same.
     psql_admin "DROP DATABASE IF EXISTS \"$DB_NAME\" WITH (FORCE)" >/dev/null 2>&1
     compose down >/dev/null 2>&1
     echo "postgres: stopped (this run started it); kept the pre-existing volume"
   elif [[ $STARTED_PG == 1 ]]; then
     compose down -v >/dev/null 2>&1
-    echo "postgres: stopped and its volume removed (this run created both)"
+    echo "postgres: stopped and removed (its data was on a tmpfs)"
   else
     psql_admin "DROP DATABASE IF EXISTS \"$DB_NAME\" WITH (FORCE)" >/dev/null 2>&1
     echo "postgres: left running (it was already up); dropped database $DB_NAME"
@@ -141,11 +156,9 @@ record() { # status, core, name, note
 }
 
 # asp <args...>: run the CLI, capturing stdout, stderr and the exit code.
-# ASP_RUN is the command line used to start it; the back-compat checks prefix
-# it with `env ...` to run the CLI under a different environment.
 asp() {
   set +e
-  "${ASP_RUN[@]}" "$@" >"$OUT" 2>"$ERR"
+  "$ASP_BIN" "$@" >"$OUT" 2>"$ERR"
   RC=$?
   set -e
   { echo "\$ asp $*"; cat "$OUT" "$ERR"; echo "[rc=$RC]"; echo; } >>"$RUN_DIR/transcript.txt"
@@ -194,7 +207,6 @@ if [[ $SKIP_BUILD != 1 ]]; then
   if [[ $HAVE_KUNGFU == 1 ]]; then (cd "$KUNGFU_DIR" && cargo build -q --bin kungfu); fi
 fi
 ASP_BIN="$CLI_DIR/target/debug/asp"
-ASP_RUN=("$ASP_BIN")
 API_BIN="$API_DIR/target/debug/api"
 KF_BIN="$KUNGFU_DIR/target/debug/kungfu"
 BINS=("$ASP_BIN" "$API_BIN")
@@ -230,7 +242,7 @@ S3_ENV=()
 if [[ $E2E_S3 == minio ]]; then
   log "minio (local object storage)"
   MINIO_NAME="asp-e2e-minio-$RUN_ID"
-  docker run -d --rm --name "$MINIO_NAME" -p 127.0.0.1::9000 \
+  docker run -d --rm --name "$MINIO_NAME" -p 127.0.0.1::9000 --tmpfs /data:rw,size=512m \
     -e MINIO_ROOT_USER=e2eaccess -e MINIO_ROOT_PASSWORD=e2esecretkey \
     minio/minio:latest server /data >/dev/null
   MINIO_PORT=$(docker port "$MINIO_NAME" 9000/tcp | head -1 | awk -F: '{print $NF}')
@@ -250,11 +262,10 @@ API_PORT=$(free_port)
 API_URL="http://127.0.0.1:$API_PORT"
 API_LOG="$RUN_DIR/api.log"
 mkdir -p "$RUN_DIR/api-cwd" # no .env here: the API reads exactly the env below
-# Strip every ASP_* and CSP_* variable from the caller's shell: the API reads
-# only the ones set below, and it refuses to start if it sees a pre-rename
-# CSP_* name (legacy) without its ASP_* replacement.
+# Strip every ASP_* variable from the caller's shell: the API reads only the
+# ones set below, so a stray Stripe key or search URL cannot leak into a run.
 UNSET_ENV=()
-while IFS= read -r v; do UNSET_ENV+=(-u "$v"); done < <(compgen -e | grep -E '^(ASP|CSP)_' || true)
+while IFS= read -r v; do UNSET_ENV+=(-u "$v"); done < <(compgen -e | grep -E '^ASP_' || true)
 (
   cd "$RUN_DIR/api-cwd"
   exec env "${UNSET_ENV[@]+"${UNSET_ENV[@]}"}" -u HETZNER_S3_ENDPOINT \
@@ -293,9 +304,7 @@ export XDG_CONFIG_HOME="$HOME/.config"
 export CLAUDE_SKILLS_DIR="$RUN_DIR/skills"
 export ASP_API_URL="$API_URL"
 unset ASP_API_KEY ASP_CORE
-unset CSP_API_URL CSP_API_KEY CSP_CORE # legacy names; the CLI would still read them
 CONFIG="$XDG_CONFIG_HOME/agentskillspro/config.toml"
-LEGACY_CONFIG="$XDG_CONFIG_HOME/claudeskillspro/config.toml" # legacy: pre-rename dir
 mkdir -p "$HOME" "$RUN_DIR/work"
 cd "$RUN_DIR/work"
 W="$RUN_DIR/work"
@@ -365,7 +374,7 @@ fi
 log "core management"
 check cloud "doctor (default cloud)" 0 --out "reachable +yes" -- doctor
 check cloud "doctor --json" 0 --json '.core.name == "cloud" and .core.reachable == true and (.core.capabilities | index("execute") | not)' -- doctor --json
-check cloud "core add with a kungfu key is refused" 1 --err "authenticates with an? [ac]spk_ token" -- core add cloudbad "$API_URL" --api-key wrong
+check cloud "core add with a kungfu key is refused" 1 --err "authenticates with an aspk_ token" -- core add cloudbad "$API_URL" --api-key wrong
 check -    "core add unreachable" 1 --err "cannot reach" -- core add nowhere "http://127.0.0.1:9"
 if [[ $HAVE_KUNGFU == 1 ]]; then
   check kungfu "core add with a cloud token is refused" 1 --err "authenticates with --api-key" -- core add kfbad "$KF_URL" --token aspk_wrong
@@ -403,14 +412,11 @@ check cloud "run is refused" 1 --err "point --core at a kungfu server" -- run ec
 
 log "cloud core, signed in (device login)"
 if login_cloud "publisher-$RUN_ID@example.test"; then record PASS cloud "login (device flow)" ""; else record FAIL cloud "login (device flow)" "rc $RC"; fi
-# The server issues aspk_ keys; a server mid-migration may still hand out cspk_
-# (legacy), which the CLI accepts just the same.
-if grep -Eq '^token = "(aspk|cspk)_' "$CONFIG" 2>/dev/null; then
-  record PASS cloud "login stored a machine key in agentskillspro/config.toml" ""
+if grep -Eq '^token = "aspk_' "$CONFIG" 2>/dev/null; then
+  record PASS cloud "login stored an aspk_ key in agentskillspro/config.toml" ""
 else
-  record FAIL cloud "login stored a machine key in agentskillspro/config.toml" "no aspk_/cspk_ token in $CONFIG"
+  record FAIL cloud "login stored an aspk_ key in agentskillspro/config.toml" "no aspk_ token in $CONFIG"
 fi
-TOKEN=$(sed -n 's/^token = "\(.*\)"$/\1/p' "$CONFIG" 2>/dev/null || true)
 check cloud "whoami --json" 0 --json '.principal == "api_key" and (.workspace_id | startswith("ws_"))' -- whoami --json
 check cloud "list --purchased --json (empty)" 0 --json '.entitlements == []' -- list --purchased --json
 
@@ -467,69 +473,6 @@ if [[ $WEBHOOK == 501 ]]; then
 else
   record FAIL cloud "webhook disabled without a secret (501)" "got $WEBHOOK"
 fi
-
-# ================================================================ back-compat
-
-# legacy: every check in this section feeds the CLI a pre-rename
-# (claudeskillspro / CSP_*) name on purpose, to prove it still works.
-log "back-compat: pre-rename config, env and receipts"
-
-# A config left in the old claudeskillspro/ directory, with profiles stored
-# under the old kind name, is read as it is; the first write moves it.
-mkdir -p "$(dirname "$LEGACY_CONFIG")"
-sed 's/^kind = "agentskillspro"$/kind = "claude-skill-pro"/' "$CONFIG" >"$LEGACY_CONFIG"
-chmod 600 "$LEGACY_CONFIG"
-rm -f "$CONFIG"
-check cloud "a config in the legacy claudeskillspro/ dir is read" 0 \
-  --json '.principal == "api_key" and (.workspace_id | startswith("ws_"))' -- whoami --json
-check -    "the legacy config still parses for core list" 0 -- core list --json
-check -    "a write succeeds against the legacy config" 0 -- core use cloud
-if [[ -f $CONFIG && ! -e $LEGACY_CONFIG && $(stat -c %a "$CONFIG") == 600 ]] && ! grep -q claude-skill-pro "$CONFIG" &&
-  [[ $(grep -c "note: moved .*claudeskillspro/config.toml" "$RUN_DIR/transcript.txt") == 1 ]]; then
-  record PASS -    "the legacy config moved to agentskillspro/ (0600, noted once)" ""
-else
-  record FAIL -    "the legacy config moved to agentskillspro/ (0600, noted once)" \
-    "new: $(ls -l "$CONFIG" 2>&1); old: $(ls -l "$LEGACY_CONFIG" 2>&1)"
-fi
-
-# CSP_API_URL / CSP_API_KEY / CSP_CORE are still honoured when the ASP_* name is
-# unset. A separate config dir, so this login does not disturb the main one.
-COMPAT_XDG="$RUN_DIR/compat-config"
-ASP_RUN=(env -u ASP_API_URL -u ASP_API_KEY -u ASP_CORE XDG_CONFIG_HOME="$COMPAT_XDG"
-  CSP_API_URL="$API_URL" CSP_API_KEY="$TOKEN" "$ASP_BIN")
-check cloud "CSP_API_KEY + CSP_API_URL are honoured by login" 0 --out "Signed in to workspace" -- login
-check cloud "... and the key works afterwards" 0 --json '.principal == "api_key"' -- whoami --json
-if [[ -f "$COMPAT_XDG/agentskillspro/config.toml" ]]; then
-  record PASS cloud "... stored under agentskillspro/" ""
-else
-  record FAIL cloud "... stored under agentskillspro/" "no $COMPAT_XDG/agentskillspro/config.toml"
-fi
-ASP_RUN=(env -u ASP_CORE CSP_CORE=bogus "$ASP_BIN")
-check -    "CSP_CORE is honoured" 1 --err "no core called \`bogus\`" -- search contract
-ASP_RUN=(env ASP_CORE=cloud CSP_CORE=bogus "$ASP_BIN")
-check cloud "ASP_CORE wins over CSP_CORE" 0 --out "contract-review" -- search contract
-ASP_RUN=("$ASP_BIN")
-
-# A skill installed by a pre-rename release carries a .claudeskillspro.json
-# receipt. list/pin/uninstall must still treat it as ours.
-old_receipt() { # slug version
-  mkdir -p "$CLAUDE_SKILLS_DIR/$1"
-  printf -- '---\nname: %s\ndescription: %s\n---\n' "$1" "$DESC" >"$CLAUDE_SKILLS_DIR/$1/SKILL.md"
-  printf '{"slug":"%s","version":"%s","installed_at":"2026-01-01T00:00:00Z","core":"cloud"}\n' "$1" "$2" \
-    >"$CLAUDE_SKILLS_DIR/$1/.claudeskillspro.json"
-}
-old_receipt old-receipt 0.9.0
-check -    "list recognises an old .claudeskillspro.json receipt" 0 \
-  --json '.installed[] | select(.slug == "old-receipt") | .version == "0.9.0"' -- list --json
-check -    "pin accepts it" 0 --out "Pinned" -- pin old-receipt
-if [[ -f "$CLAUDE_SKILLS_DIR/old-receipt/.agentskillspro.json" && ! -e "$CLAUDE_SKILLS_DIR/old-receipt/.claudeskillspro.json" ]]; then
-  record PASS -    "pin rewrote it as .agentskillspro.json" ""
-else
-  record FAIL -    "pin rewrote it as .agentskillspro.json" "$(find "$CLAUDE_SKILLS_DIR/old-receipt" -mindepth 1 -printf '%f ')"
-fi
-check -    "uninstall (migrated receipt)" 0 --out "Removed" -- uninstall old-receipt
-old_receipt old-receipt-2 0.9.0
-check -    "uninstall recognises an old receipt" 0 --out "Removed" -- uninstall old-receipt-2
 
 # ================================================================ kungfu
 
