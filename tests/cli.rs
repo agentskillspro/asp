@@ -137,6 +137,32 @@ async fn upgrade_exits_non_zero_when_an_upgrade_fails() {
     assert!(r.stdout.contains("could not check"), "{r:?}");
 }
 
+#[tokio::test]
+async fn an_unversioned_kungfu_skill_is_up_to_date_with_itself() {
+    let kf = MockServer::start().await;
+    get_json(
+        &kf,
+        "/v1/skills",
+        json!([{"name": "plain", "description": "d"}]),
+    )
+    .await;
+    get_json(
+        &kf,
+        "/v1/skills/plain",
+        json!({"name": "plain", "description": "d", "instructions": "x", "files": [{"path": "SKILL.md"}]}),
+    )
+    .await;
+    let env = Env::new();
+    env.write_config(&kungfu_profile("kf", &kf.uri()));
+    let r = env.asp(&["--core", "kf", "install", "plain"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    let r = env.asp(&["upgrade"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(r.stdout.contains("Everything is up to date"), "{r:?}");
+    let r = env.asp(&["--core", "kf", "install", "plain"]);
+    assert!(r.stdout.contains("already installed"), "{r:?}");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn config_is_written_0600_atomically() {

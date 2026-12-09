@@ -104,12 +104,7 @@ pub async fn install(
             .skill(slug)
             .await
             .map(|s| s.version)
-            .unwrap_or_default();
-        let version = if version.is_empty() {
-            "unknown".to_string()
-        } else {
-            version
-        };
+            .unwrap_or_else(|_| "unknown".to_string());
         let files = client.kungfu_fetch(slug, &version, &LIMITS).await?;
         let staged = skills_dir::staging(&lock, &root, slug)?;
         for (rel, body) in &files {

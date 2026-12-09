@@ -389,7 +389,13 @@ impl Client {
                 vertical: String::new(),
                 category: String::new(),
                 price_cents: 0,
-                version: k.version,
+                // A skill without a declared version is "unknown" everywhere
+                // (listing, receipt, upgrade), so it compares equal to itself.
+                version: if k.version.is_empty() {
+                    "unknown".to_string()
+                } else {
+                    k.version
+                },
                 verified: false,
                 quality: None,
             })
