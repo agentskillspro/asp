@@ -377,6 +377,17 @@ impl Client {
         self.decode(res, "publish").await
     }
 
+    /// Create a skill on a kungfu server (`POST /v1/skills`).
+    pub async fn kungfu_create(&self, body: serde_json::Value) -> Result<serde_json::Value, ApiError> {
+        let res = self
+            .req(reqwest::Method::POST, "/v1/skills")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ApiError::Other(e.into()))?;
+        self.decode(res, "publish").await
+    }
+
     /// Ask where to upload a listing's bundle.
     pub async fn bundle_upload_url(&self, slug: &str) -> Result<serde_json::Value, ApiError> {
         let res = self

@@ -350,7 +350,7 @@ pub async fn test(core: Option<&str>, path: &Path, input: Option<&str>, json: bo
 }
 
 /// Split a SKILL.md into its frontmatter and the instructions beneath.
-fn split_skill(body: &str) -> (String, String) {
+pub(crate) fn split_skill(body: &str) -> (String, String) {
     match body.strip_prefix("---").and_then(|rest| {
         rest.find("\n---").map(|end| {
             (

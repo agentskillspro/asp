@@ -214,6 +214,20 @@ pub async fn publish(
 
     let body = std::fs::read_to_string(path.join("SKILL.md"))?;
     let fm = frontmatter(&body).unwrap_or_default();
+
+    // `new` scaffolds a placeholder description on purpose -- it is the one
+    // line that decides whether the skill fires, so it has to be written by a
+    // person. `verify` lets the scaffold through so the first commands people
+    // run are not failures; publishing it is another matter.
+    if block_value(&fm, "description")
+        .unwrap_or_default()
+        .starts_with(PLACEHOLDER)
+    {
+        bail!(
+            "refusing to publish: `description:` is still the scaffold's placeholder.\n\n    \
+             Replace it with a sentence or two saying when the skill applies."
+        );
+    }
     // block_value, NOT a plain read of the text after the colon. A scaffolded
     // skill writes `description: >-` with the sentences indented underneath, so
     // the naive reader published the literal string ">-" as the marketplace
@@ -221,17 +235,28 @@ pub async fn publish(
     let name = block_value(&fm, "name").unwrap_or_else(|| "untitled".into());
     let description = block_value(&fm, "description").unwrap_or_default();
     let slug = slugify(&name);
+    // `version:` at the top level (what `new` scaffolds) or under `metadata:`
+    // (the Agent Skills spec's place for it, and the only one kungfu reads).
+    // It was never sent, so every listing was published as 1.0.0 whatever the
+    // SKILL.md said -- and `upgrade` compares exactly this field.
+    let version = skill_version(&fm);
 
-    let res = match client
-        .publish(serde_json::json!({
-            "slug": slug,
-            "name": name,
-            "description": description,
-            "price_cents": price_cents,
-            "private": private,
-        }))
-        .await
-    {
+    if client.core_kind() == crate::core::Kind::Kungfu {
+        return publish_to_kungfu(&client, path, &slug, &description, &body).await;
+    }
+
+    let mut listing = serde_json::json!({
+        "slug": slug,
+        "name": name,
+        "description": description,
+        "price_cents": price_cents,
+        "private": private,
+    });
+    if let Some(v) = &version {
+        listing["version"] = serde_json::Value::String(v.clone());
+    }
+
+    let res = match client.publish(listing).await {
         Ok(r) => r,
         // 402 on publish does NOT mean "buy this skill" — it means the workspace
         // has no connected publisher account to be paid through. The generic
@@ -241,11 +266,25 @@ pub async fn publish(
             "this workspace has no connected publisher account yet, so there is \
              nowhere to pay out to.\n\n    Connect one at https://console.claudeskillspro.com/publisher"
         ),
+        Err(ApiError::Forbidden(_)) if private => bail!(
+            "private listings need the Enterprise plan; this workspace can publish \
+             publicly. See https://console.claudeskillspro.com/billing"
+        ),
         Err(ApiError::Forbidden(msg)) => bail!("{msg}"),
+        // Said in terms of the slug. The generic Conflict text renders the
+        // operation name, which told publishers that "`publish` is already taken".
+        Err(ApiError::Conflict(_)) => bail!(
+            "the slug `{slug}` is already listed on this server.\n\n    \
+             The slug comes from the `name:` in SKILL.md — change it there and \
+             publish again."
+        ),
         Err(e) => return Err(e.into()),
     };
 
-    println!("Published `{slug}`.");
+    println!(
+        "Published `{slug}`{}.",
+        version.as_deref().map(|v| format!(" {v}")).unwrap_or_default()
+    );
     if let Some(id) = res["listing_id"].as_str() {
         println!("listing: {id}");
     }
@@ -254,6 +293,111 @@ pub async fn publish(
     // fails, so publishing is not finished until the bytes are up and the server
     // has hashed them.
     upload_bundle(&client, &slug, path).await?;
+    Ok(())
+}
+
+/// What `new` writes into `description:`; see [`publish`].
+const PLACEHOLDER: &str = "REPLACE ME.";
+
+/// Publish to a kungfu server, through its `POST /v1/skills`.
+///
+/// kungfu advertises `publish`, but the CLI only knew the marketplace's
+/// listing endpoint, so publishing to an on-prem core 404'd and reported "no
+/// skill called `publish`". kungfu's create API takes the instructions and the
+/// files as text and writes its own SKILL.md, so -- like installing from it --
+/// the round trip keeps `name` and `description` but not other frontmatter.
+async fn publish_to_kungfu(
+    client: &Client,
+    path: &Path,
+    slug: &str,
+    description: &str,
+    skill_md: &str,
+) -> Result<()> {
+    let (_, instructions) = crate::local::split_skill(skill_md);
+
+    let mut files = Vec::new();
+    let mut binary = Vec::new();
+    collect_files(path, path, &mut files, &mut binary)?;
+    if !binary.is_empty() {
+        bail!(
+            "kungfu's publish API takes text files only, and this skill has binary ones: {}.\n\n    \
+             Copy the skill into the server's skills directory instead.",
+            binary.join(", ")
+        );
+    }
+
+    let res = client
+        .kungfu_create(serde_json::json!({
+            "name": slug,
+            "description": description,
+            "instructions": instructions,
+            "files": files
+                .iter()
+                .map(|(p, c)| serde_json::json!({ "path": p, "content": c }))
+                .collect::<Vec<_>>(),
+        }))
+        .await;
+    match res {
+        Ok(_) => {}
+        Err(ApiError::Conflict(_)) => bail!(
+            "a skill called `{slug}` already exists on `{}`.",
+            client.core_name()
+        ),
+        Err(ApiError::Other(e)) if e.to_string().contains("422") => bail!(
+            "`{}` refused the skill on its security scan.\n\n    \
+             Run `claudeskillspro scan {}` to see what was flagged.",
+            client.core_name(),
+            path.display()
+        ),
+        Err(e) => return Err(e.into()),
+    }
+
+    println!("Published `{slug}` to `{}`.", client.core_name());
+    println!(
+        "note: kungfu rebuilds SKILL.md from the name, description and instructions; \
+         other frontmatter keys (version, license, ...) are not kept."
+    );
+    Ok(())
+}
+
+/// Every file under `root` except SKILL.md, hidden files and build output, as
+/// (relative path, text). Non-UTF-8 files are reported in `binary`.
+fn collect_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, String)>,
+    binary: &mut Vec<String>,
+) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .with_context(|| format!("read {}", dir.display()))?
+        .collect::<std::result::Result<_, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name == "target" || name == "node_modules" {
+            continue;
+        }
+        let p = entry.path();
+        if p.is_dir() {
+            collect_files(root, &p, out, binary)?;
+            continue;
+        }
+        let rel = p
+            .strip_prefix(root)
+            .unwrap_or(&p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "SKILL.md" {
+            continue;
+        }
+        match std::fs::read(&p) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => out.push((rel, text)),
+                Err(_) => binary.push(rel),
+            },
+            Err(e) => return Err(e).with_context(|| format!("read {}", p.display())),
+        }
+    }
     Ok(())
 }
 
@@ -349,6 +493,37 @@ pub(crate) fn block_value(fm: &str, key: &str) -> Option<String> {
     Some(out.join(" "))
 }
 
+/// The skill's version: a top-level `version:`, else `version:` directly under
+/// `metadata:`. Deliberately not [`block_value`], which matches an indented key
+/// anywhere -- including a dependency's `version: "^1.0"` constraint.
+pub(crate) fn skill_version(fm: &str) -> Option<String> {
+    let clean = |v: &str| {
+        let v = v.trim().trim_matches('"').trim_matches('\'').to_string();
+        (!v.is_empty()).then_some(v)
+    };
+    let mut in_metadata = false;
+    let mut from_metadata = None;
+    for line in fm.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let indented = line.starts_with(' ') || line.starts_with('\t');
+        if !indented {
+            if let Some(v) = line.strip_prefix("version:") {
+                return clean(v);
+            }
+            in_metadata = line.trim_end() == "metadata:";
+            continue;
+        }
+        if in_metadata && from_metadata.is_none() {
+            if let Some(v) = line.trim_start().strip_prefix("version:") {
+                from_metadata = clean(v);
+            }
+        }
+    }
+    from_metadata
+}
+
 fn slugify(name: &str) -> String {
     let mut out = String::new();
     let mut last_dash = true; // leading dashes are never wanted
@@ -414,6 +589,24 @@ mod tests {
         assert_eq!(block_value(fm, "name").as_deref(), Some("Contract Review"));
         assert_eq!(block_value(fm, "description").as_deref(), Some("Flags risk"));
         assert_eq!(block_value(fm, "missing"), None);
+    }
+
+    #[test]
+    fn the_version_is_read_from_the_top_level_or_metadata_only() {
+        assert_eq!(
+            skill_version("\nname: x\nversion: 1.2.3\n").as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            skill_version("name: x\nmetadata:\n  author: me\n  version: \"2.0.0\"\n").as_deref(),
+            Some("2.0.0")
+        );
+        // A dependency's constraint is not the skill's version.
+        assert_eq!(
+            skill_version("name: x\ndependencies:\n  - name: y\n    version: \"^1.0\"\n"),
+            None
+        );
+        assert_eq!(skill_version("name: x"), None);
     }
 
     #[test]
