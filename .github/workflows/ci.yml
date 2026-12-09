@@ -1,43 +1,179 @@
 name: CI
 
+# Also the release gate: release.yml calls this with the release commit, and
+# nothing is published unless every job here passes on it.
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to test
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ inputs.ref || github.ref }}
+  # A new push to a pull request supersedes the run in progress.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
+  # The toolchain release binaries are built with; keep in step with
+  # release.yml. The MSRV job reads rust-version from Cargo.toml instead.
+  RUST_TOOLCHAIN: 1.100.1
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  rust:
-    runs-on: ubuntu-latest
+  lint:
+    name: fmt and clippy
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-      # The npm launcher tells unsupported platforms to `cargo install
-      # agentskillspro`, so a broken package manifest must fail here rather
-      # than at release time.
-      - run: cargo publish --dry-run
+      - run: cargo clippy --locked --all-targets -- -D warnings
 
-  npm-wrapper:
-    runs-on: ubuntu-latest
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '20'
-      # `npm install`, not `npm ci`: the lockfile is not committed because the
-      # per-platform @agentskillspro/cli-* packages it would have to pin only
-      # exist once a release has published them.
-      - working-directory: packages/npm/agentskillspro
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked
+
+  msrv:
+    name: MSRV (rust-version in Cargo.toml)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - id: msrv
         run: |
-          npm install --no-audit --no-fund
+          msrv=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)
+          test -n "$msrv"
+          echo "version=$msrv" >>"$GITHUB_OUTPUT"
+      - uses: ./.github/actions/rust
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check --locked --all-targets
+      - run: cargo test --locked
+
+  package:
+    name: crate package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Cargo.toml, package.json and package-lock.json must name one version.
+      - run: scripts/release-version.sh
+      # Builds the packaged crate on its own, the way `cargo install
+      # agentskillspro` will.
+      - run: cargo package --locked
+      - name: Check what the crate ships
+        run: |
+          set -euo pipefail
+          version=$(scripts/release-version.sh)
+          crate="target/package/agentskillspro-$version.crate"
+          tar -tzf "$crate" | sed "s|^agentskillspro-$version/||" | sort >"$RUNNER_TEMP/crate-files.txt"
+          cat "$RUNNER_TEMP/crate-files.txt"
+          for f in Cargo.toml Cargo.lock LICENSE README.md src/main.rs; do
+            grep -qx "$f" "$RUNNER_TEMP/crate-files.txt" || { echo "::error::$crate is missing $f"; exit 1; }
+          done
+          if grep -E '^(\.github|docs/screenshots|packages|scripts|tests/e2e)/' "$RUNNER_TEMP/crate-files.txt"; then
+            echo "::error::$crate ships files Cargo.toml excludes"
+            exit 1
+          fi
+
+  lint-scripts:
+    name: shellcheck and actionlint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - run: shellcheck --version && shellcheck -x tests/e2e/*.sh scripts/*.sh
+      - name: actionlint
+        run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo
+          rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          -color
+
+  npm:
+    name: npm launcher (${{ matrix.os }}, Node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # engines.node is >=18: every LTS line from there on Linux, the
+          # newest on macOS and Windows.
+          - { os: ubuntu-24.04, node: 18 }
+          - { os: ubuntu-24.04, node: 20 }
+          - { os: ubuntu-24.04, node: 22 }
+          - { os: ubuntu-24.04, node: 24 }
+          - { os: macos-15, node: 24 }
+          - { os: windows-2025, node: 24 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: ./.github/actions/rust
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked
+      - name: The launcher ships the repository's LICENSE
+        run: cmp LICENSE packages/npm/agentskillspro/LICENSE
+      - name: Build the launcher
+        working-directory: packages/npm/agentskillspro
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
           npm run build
-          test -f dist/index.js
-          npm pack --dry-run
+      # The packaging the release does, then an install from the tarballs and
+      # `npx asp --version` through the launcher.
+      - name: Pack, install and run
+        run: |
+          platform=$(node -p 'process.platform + "-" + process.arch')
+          exe=asp
+          if [ "$RUNNER_OS" = Windows ]; then exe=asp.exe; fi
+          scripts/npm-pack.sh npm-out "$platform=target/debug/$exe"

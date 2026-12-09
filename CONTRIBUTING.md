@@ -13,31 +13,68 @@ sitting. Changes that keep it that way are the easiest to accept.
 
 ## Development setup
 
-You need Rust 1.82 or newer (the MSRV in `Cargo.toml`). Everything works from a
-plain clone; no private repository or account is needed.
+You need Rust 1.89 or newer (`rust-version` in `Cargo.toml`, the MSRV CI
+tests). Everything works from a plain clone; no private repository or account
+is needed.
 
 ```bash
-git clone https://github.com/agentskillspro/cli
-cd cli
-cargo build            # target/debug/asp
-cargo test
+git clone https://github.com/agentskillspro/asp
+cd asp
+cargo build --locked   # target/debug/asp
+cargo test --locked
 ```
 
-The npm launcher in `packages/npm/agentskillspro` needs Node 18 or newer:
+The npm launcher in `packages/npm/agentskillspro` needs Node 18 or newer (the
+`engines` field; CI tests 18, 20, 22 and 24). Its lockfile is committed:
 
 ```bash
-cd packages/npm/agentskillspro && npm install && npm run build
+cd packages/npm/agentskillspro && npm ci && npm run build
 ```
 
 ## Before opening a pull request
 
-CI runs these, so run them first:
+Run what CI runs for the part you changed:
 
 ```bash
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
 ```
+
+If you changed a shell script or a workflow:
+
+```bash
+shellcheck -x tests/e2e/*.sh scripts/*.sh
+actionlint             # or: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12
+```
+
+If you changed the npm launcher, build it (above), then pack it with your
+debug binary, install the tarballs into a scratch project and run it, exactly
+as CI does (use your platform: `linux-x64`, `darwin-arm64`, `win32-x64`, ...):
+
+```bash
+cargo build --locked
+scripts/npm-pack.sh npm-out linux-x64=target/debug/asp
+```
+
+### What CI checks
+
+[`ci.yml`](.github/workflows/ci.yml) runs on every pull request and push to
+`main`:
+
+- **fmt and clippy** with the pinned release toolchain;
+- **test**: `cargo test --locked` on Linux, macOS and Windows;
+- **MSRV**: `cargo check --locked --all-targets` and `cargo test --locked` with
+  exactly the `rust-version` from `Cargo.toml` (raise both together);
+- **crate package**: `Cargo.toml` and the launcher's `package.json` and
+  `package-lock.json` name the same version (`scripts/release-version.sh`),
+  `cargo package --locked` builds, and the `.crate` holds only the Rust source
+  and top-level docs;
+- **shellcheck and actionlint**;
+- **npm launcher**: the packing and smoke install above, on Node 18 to 24.
+
+The release workflow runs this same suite on the release commit before it
+publishes anything.
 
 - Add a unit test for behaviour you change. Tests must not touch the network or
   mutate process-wide state such as environment variables; inject what you need
@@ -47,6 +84,7 @@ cargo test
   (`feat:`, `fix:`, `docs:`, `test:`...).
 - Add a line under **Unreleased** in [CHANGELOG.md](CHANGELOG.md) for anything a
   user would notice.
+- Do not edit versions by hand; releases use `scripts/set-version.sh`.
 - User-facing names: the product is **AgentSkillsPro**, the binary `asp`, the
   crate and npm package `agentskillspro`.
 
@@ -56,6 +94,26 @@ cargo test
 do not need to run it; a maintainer will if your change warrants it. If you have
 a kungfu checkout you can point `KUNGFU_DIR` at it; otherwise those checks are
 skipped.
+
+## Releasing (maintainers)
+
+```bash
+scripts/set-version.sh 0.2.0     # Cargo.toml, Cargo.lock, package.json, package-lock.json
+# move the Unreleased CHANGELOG entries under a dated 0.2.0 heading, then
+# commit and merge to main; then tag the merged commit:
+git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0
+```
+
+The tag starts [`release.yml`](.github/workflows/release.yml). It refuses a tag
+that is not `v<SemVer>` or does not match the versions in the repository, runs
+CI on the tagged commit, builds every binary on a runner that executes it and
+checks it reports the version, then creates the GitHub release (archives,
+`.sha256` files, build-provenance attestations) and publishes to crates.io and
+npm. A version with a pre-release suffix (`v0.2.0-rc.1`) gets a GitHub
+pre-release only. To retry a release, re-run its failed jobs, or dispatch the
+workflow with the existing tag; versions already on crates.io or npm are
+skipped. The `NPM_TOKEN` and `CARGO_REGISTRY_TOKEN` secrets belong in the
+`release` environment.
 
 ## Code of conduct
 

@@ -1,7 +1,9 @@
 //! `install`, `list`, `uninstall`.
 //!
 //! The whole point of the CLI. Resolve → download → verify → unpack into the
-//! place Claude Code actually reads.
+//! place Claude Code actually reads. The filesystem half (locking, staging,
+//! swapping) is [`crate::skills_dir`]; unpacking is [`crate::bundle`];
+//! signature policy is [`crate::signing`]. This module orchestrates them.
 
 use std::path::Path;
 
@@ -9,87 +11,125 @@ use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
 use crate::api::{ApiError, Client};
+use crate::bundle::{self, LIMITS};
 use crate::core::Kind;
-use crate::skills_dir::{self, Receipt};
+use crate::hint;
+use crate::signing::{self, Verdict};
+use crate::skills_dir::{self, Occupant, Receipt, Source};
+use crate::slug::SkillSlug;
 
-/// Exit code for "you need to buy this first".
+/// Exit code for "you need to buy this first, or sign in, or are not allowed".
 ///
 /// Distinct from a generic failure so a script can branch on it. 402 is a normal
 /// answer for a marketplace, not an error.
 pub const EXIT_PAYMENT_REQUIRED: i32 = 3;
 
+/// What `install` was asked to do beyond the slug.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Options {
+    /// Reinstall even if this version is already present.
+    pub force: bool,
+    /// Allow replacing a skill installed from a different core.
+    pub switch_source: bool,
+}
+
 pub async fn install(
     core: Option<&str>,
-    slug: &str,
+    slug: &SkillSlug,
     dir: Option<&Path>,
-    force: bool,
+    opts: Options,
 ) -> Result<i32> {
-    let target_root = skills_dir::resolve(dir)?;
-    let target = target_root.join(slug);
+    let root = skills_dir::resolve(dir)?;
+    let mut client = Client::resolve(core)?;
+    let asp = hint::asp(core);
+
+    // Everything below happens holding the per-skill lock, so a concurrent
+    // install of the same skill waits rather than interleaving.
+    let lock = skills_dir::lock(&root, slug)?;
+    let target = root.join(slug);
+    let source = Source {
+        core: client.core_name().to_string(),
+        origin: client.core_origin(),
+    };
 
     // Refuse to touch a directory that is not ours. Someone's hand-written skill
     // living under the same name is a coincidence we must not resolve by
     // deleting their work.
-    if target.exists() && !skills_dir::is_ours(&target) {
-        bail!(
+    let previous = match skills_dir::occupant(&root, slug) {
+        Occupant::Foreign => bail!(
             "{} already exists and was not installed by asp.\n\
              Refusing to overwrite it. Move it aside, or install elsewhere with --dir.",
             target.display()
-        );
+        ),
+        Occupant::Ours(r) => Some(*r),
+        Occupant::Nothing => None,
+    };
+
+    // The same slug on two servers is two different skills. Replacing one with
+    // the other has to be asked for.
+    if let Some(prev) = &previous {
+        if prev.source.origin != source.origin && !opts.switch_source {
+            bail!(
+                "`{slug}` is installed from `{}` ({}), not `{}` ({}).\n\
+                 These are different skills that share a name. To replace it with this \
+                 one:\n\n    {asp} install {slug} --switch-source",
+                prev.source.core,
+                prev.source.origin,
+                source.core,
+                source.origin
+            );
+        }
     }
 
-    let client = Client::resolve(core)?;
-
     // Check what is already here before downloading anything. Fetching a bundle
-    // only to discover the same version is installed wastes the user's time and
-    // bandwidth, and prints a confusing "unverified" warning about a bundle that
-    // is then thrown away.
-    if !force {
-        if let (Some(receipt), Ok(listing)) =
-            (skills_dir::read_receipt(&target), client.skill(slug).await)
-        {
-            if receipt.version == listing.version {
-                println!("`{slug}` {} is already installed.", receipt.version);
-                return Ok(0);
+    // only to discover the same version is installed wastes the user's time.
+    if !opts.force {
+        if let Some(prev) = &previous {
+            if prev.source.origin == source.origin {
+                if let Ok(listing) = client.skill(slug).await {
+                    if listing.version == prev.version {
+                        println!("`{slug}` {} is already installed.", prev.version);
+                        return Ok(0);
+                    }
+                }
             }
         }
     }
 
     // On-prem there is no packaged bundle: the server holds the skill as files,
-    // so fetch them directly. Same command, same destination, same receipt --
-    // only the transport differs.
+    // so fetch them directly. Same destination, same receipt -- only the
+    // transport differs.
     if client.core_kind() == Kind::Kungfu {
         let version = client
             .skill(slug)
             .await
             .map(|s| s.version)
-            .unwrap_or_else(|_| "unknown".into());
-        let files = client.kungfu_fetch(slug, &version).await?;
-        if !files.iter().any(|(p, _)| p == "SKILL.md") {
-            bail!("`{slug}` has no SKILL.md on that server — refusing to install it");
+            .unwrap_or_else(|_| "unknown".to_string());
+        let files = client.kungfu_fetch(slug, &version, &LIMITS).await?;
+        let staged = skills_dir::staging(&lock, &root, slug)?;
+        for (rel, body) in &files {
+            let dest = rel.under(staged.path());
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).with_context(|| format!("create {rel}"))?;
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&dest)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, body))
+                .with_context(|| format!("write {rel} (listed twice?)"))?;
         }
-        return finish_install(
+        return finish(
+            &lock,
+            &root,
             slug,
-            &target_root,
-            &target,
-            &version,
-            None,
-            client.core_name(),
-            |staging| {
-                for (rel, body) in &files {
-                    let dest = staging.join(rel);
-                    // The server returns paths from its own tree; a `..` in one
-                    // must not write outside the staging directory.
-                    if rel.starts_with('/') || rel.split('/').any(|c| c == "..") {
-                        bail!("server returned an unsafe path: {rel}");
-                    }
-                    if let Some(parent) = dest.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                    std::fs::write(&dest, body)
-                        .with_context(|| format!("write {}", dest.display()))?;
-                }
-                Ok(())
+            staged,
+            Installed {
+                version,
+                sha256: None,
+                signed_by: None,
+                source,
+                previous,
             },
         );
     }
@@ -105,12 +145,12 @@ pub async fn install(
                 .unwrap_or_else(|_| "a fee".to_string());
             eprintln!("`{slug}` costs {price} and has not been purchased on this workspace.");
             eprintln!();
-            eprintln!("    asp buy {slug}");
-            eprintln!("    asp buy {slug} --crypto     # 12% off");
+            eprintln!("    {asp} buy {slug}");
+            eprintln!("    {asp} buy {slug} --crypto     # 12% off");
             return Ok(EXIT_PAYMENT_REQUIRED);
         }
         Err(ApiError::Unauthorized(_)) => {
-            eprintln!("`{slug}` needs an account. Run `asp login` first.");
+            eprintln!("`{slug}` needs an account. Run `{asp} login` first.");
             return Ok(EXIT_PAYMENT_REQUIRED);
         }
         // Signed in, but the workspace may not have it. Suggesting sign-in here
@@ -122,125 +162,142 @@ pub async fn install(
         Err(e) => return Err(e.into()),
     };
 
-    let bytes = client.fetch_bundle(&download.bundle_url).await?;
-
-    match &download.sha256 {
-        Some(expected) => {
-            let actual = hex(&Sha256::digest(&bytes));
-            if &actual != expected {
-                bail!(
-                    "bundle for `{slug}` does not match its published checksum.\n\
-                     expected {expected}\n\
-                     got      {actual}\n\
-                     Nothing was installed."
-                );
-            }
-        }
-        // Explicit, and on stderr: silence here would let an unverified install
-        // look identical to a verified one.
-        None => eprintln!("warning: `{slug}` has no published checksum; bundle not verified."),
+    // What the bytes must turn out to be, established before fetching them.
+    if download.slug.as_deref().is_some_and(|s| s != slug.as_str()) {
+        bail!("the core answered with a download for a different skill; refusing it");
+    }
+    let Some(version) = download.version.clone().filter(|v| !v.is_empty()) else {
+        bail!(
+            "the core did not say which version of `{slug}` it is serving; refusing to install it"
+        );
+    };
+    let Some(expected) = download.sha256.as_deref().map(str::to_ascii_lowercase) else {
+        bail!(
+            "`{slug}` has no published checksum, so the download cannot be verified; \
+             refusing to install it"
+        );
+    };
+    if !signing::is_sha256_hex(&expected) {
+        bail!("`{slug}`'s published checksum is not a sha256; refusing to install it");
     }
 
-    let version = download.version.clone().unwrap_or_else(|| "unknown".into());
+    let check = |keys: &[signing::PublishedKey]| {
+        signing::check(
+            keys,
+            slug.as_str(),
+            &version,
+            &expected,
+            download.signature.as_deref(),
+            download.key_id.as_deref(),
+        )
+    };
+    let keys = client.signing_keys(false).await?;
+    let verdict = match check(&keys) {
+        // A cached key set may predate a rotation, or the core starting to sign:
+        // look again before deciding.
+        Err(_) | Ok(Verdict::Unsigned) if download.signature.is_some() || !keys.is_empty() => {
+            check(&client.signing_keys(true).await?)
+        }
+        other => other,
+    }
+    .with_context(|| format!("refusing to install `{slug}`"))?;
+    let signed_by = match verdict {
+        Verdict::Signed { key_id } => Some(key_id),
+        Verdict::Unsigned => {
+            eprintln!(
+                "warning: unsigned: `{}` does not sign bundles. `{slug}` is checked against \
+                 the sha256 the core returned, but its publisher is not authenticated.",
+                client.core_name()
+            );
+            None
+        }
+    };
 
-    finish_install(
+    let bytes = client
+        .fetch_bundle(&download.bundle_url, LIMITS.compressed)
+        .await?;
+    let actual = hex(&Sha256::digest(&bytes));
+    if actual != expected {
+        bail!(
+            "bundle for `{slug}` does not match its published checksum.\n\
+             expected {expected}\n\
+             got      {actual}\n\
+             Nothing was installed."
+        );
+    }
+
+    let staged = skills_dir::staging(&lock, &root, slug)?;
+    bundle::unpack(&bytes, staged.path(), &LIMITS)
+        .with_context(|| format!("`{slug}`'s bundle was refused; nothing was installed"))?;
+    finish(
+        &lock,
+        &root,
         slug,
-        &target_root,
-        &target,
-        &version,
-        download.sha256.clone(),
-        client.core_name(),
-        |staging| unpack(&bytes, staging),
+        staged,
+        Installed {
+            version,
+            sha256: Some(expected),
+            signed_by,
+            source,
+            previous,
+        },
     )
 }
 
-/// Stage, record and swap — the half of installing that is the same whichever
-/// core the files came from.
-///
-/// `populate` writes the skill into a staging directory next door; only once it
-/// has succeeded, and only once a SKILL.md is confirmed present, is anything
-/// moved into place. A half-written skill left behind by an interrupted install
-/// is worse than no skill at all: Claude Code would load it and act on it.
-fn finish_install(
-    slug: &str,
-    target_root: &Path,
-    target: &Path,
-    version: &str,
+/// What is known about an install once its files are staged.
+struct Installed {
+    version: String,
     sha256: Option<String>,
-    core_name: &str,
-    populate: impl FnOnce(&Path) -> Result<()>,
+    signed_by: Option<String>,
+    source: Source,
+    previous: Option<Receipt>,
+}
+
+/// Record and swap — the half of installing that is the same whichever core
+/// the files came from. Only once a SKILL.md is confirmed to be a regular file
+/// is anything moved into place: a half-written skill is worse than none,
+/// because Claude Code would load it and act on it.
+fn finish(
+    lock: &skills_dir::SkillLock,
+    root: &Path,
+    slug: &SkillSlug,
+    staged: tempfile::TempDir,
+    i: Installed,
 ) -> Result<i32> {
-    let staging = target_root.join(format!(".{slug}.incoming"));
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging).ok();
-    }
-    std::fs::create_dir_all(&staging).with_context(|| format!("create {}", staging.display()))?;
-
-    if let Err(e) = populate(&staging) {
-        std::fs::remove_dir_all(&staging).ok();
-        return Err(e);
-    }
-
-    if !staging.join("SKILL.md").is_file() {
-        std::fs::remove_dir_all(&staging).ok();
+    let skill_md = std::fs::symlink_metadata(staged.path().join("SKILL.md"));
+    if !skill_md.is_ok_and(|m| m.file_type().is_file()) {
         bail!("`{slug}` arrived with no SKILL.md — refusing to install it");
     }
 
     // Dependencies are read from the skill we just fetched, so `deps` has
-    // something real to report rather than an empty list nothing populates.
-    let dependencies = crate::depscan::scan(&staging);
+    // something real to report.
+    let dependencies = crate::depscan::scan(staged.path());
 
-    // Preserve a pin across a reinstall: someone who pinned a skill and then ran
-    // `install --force` still means it to be held.
-    let was_pinned = skills_dir::read_receipt(target)
-        .map(|r| r.pinned)
-        .unwrap_or(false);
     let receipt = Receipt {
         slug: slug.to_string(),
-        version: version.to_string(),
+        version: i.version.clone(),
         installed_at: now_rfc3339(),
-        sha256,
-        pinned: was_pinned,
+        sha256: i.sha256,
+        signed_by: i.signed_by.clone(),
+        // Preserve a pin across a reinstall: someone who pinned a skill and
+        // then ran `install --force` still means it to be held.
+        pinned: i.previous.as_ref().is_some_and(|r| r.pinned),
         dependencies,
-        core: Some(core_name.to_string()),
+        source: i.source,
     };
-    skills_dir::write_receipt(&staging, &receipt).context("write install receipt")?;
+    skills_dir::write_new_receipt(staged.path(), &receipt).context("write install receipt")?;
+    skills_dir::commit(lock, root, slug, staged)?;
 
-    if target.exists() {
-        std::fs::remove_dir_all(target).with_context(|| format!("replace {}", target.display()))?;
-    }
-    std::fs::rename(&staging, target)
-        .with_context(|| format!("move into place: {}", target.display()))?;
-
-    println!("Installed `{slug}` {version} -> {}", target.display());
+    let signed = match &i.signed_by {
+        Some(k) => format!(" (signature verified, key {k})"),
+        None => String::new(),
+    };
+    println!(
+        "Installed `{slug}` {} -> {}{signed}",
+        i.version,
+        root.join(slug).display()
+    );
     Ok(0)
-}
-
-fn unpack(bytes: &[u8], into: &Path) -> Result<()> {
-    let decoded = zstd::stream::decode_all(bytes).context("decompress bundle (expected zstd)")?;
-    let mut archive = tar::Archive::new(std::io::Cursor::new(decoded));
-
-    // `tar` follows `..` and absolute paths unless told otherwise. A malicious
-    // or malformed bundle must not be able to write outside the target.
-    archive.set_overwrite(false);
-    for entry in archive.entries().context("read bundle entries")? {
-        let mut entry = entry.context("read bundle entry")?;
-        let path = entry
-            .path()
-            .context("bundle entry has no path")?
-            .into_owned();
-        if path.is_absolute()
-            || path
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
-            bail!("bundle contains an unsafe path: {}", path.display());
-        }
-        entry
-            .unpack_in(into)
-            .with_context(|| format!("unpack {}", path.display()))?;
-    }
-    Ok(())
 }
 
 /// What this workspace has bought — which is not the same question as what is
@@ -249,12 +306,13 @@ fn unpack(bytes: &[u8], into: &Path) -> Result<()> {
 /// close.
 pub async fn purchased(core: Option<&str>, json: bool) -> Result<()> {
     let mut client = Client::resolve(core)?;
-    // Purchases are a marketplace concept. Without this a kungfu core was sent
-    // GET /v1/entitlements and its 404 surfaced as "no skill called
-    // `entitlements`".
+    // Purchases are a marketplace concept.
     client.require(crate::core::Capability::Purchase).await?;
     if !client.is_authenticated() {
-        bail!("this needs an account — run `asp login` first");
+        bail!(
+            "this needs an account — run `{} login` first",
+            hint::asp(core)
+        );
     }
     let ent = client.entitlements().await?;
 
@@ -271,44 +329,43 @@ pub async fn purchased(core: Option<&str>, json: bool) -> Result<()> {
 
     let root = skills_dir::resolve(None)?;
     for item in &items {
-        let slug = item["slug"].as_str().unwrap_or("?");
-        let installed = root.join(slug).is_dir();
-        println!(
-            "  {slug}{}",
-            if installed {
-                String::new()
-            } else {
-                format!("   (not installed — asp install {slug})")
-            }
-        );
+        let raw = item["slug"].as_str().unwrap_or("?");
+        match SkillSlug::parse(raw) {
+            Ok(slug) if skills_dir::installed(&root, &slug).is_some() => println!("  {slug}"),
+            Ok(slug) => println!(
+                "  {slug}   (not installed — {} install {slug})",
+                hint::asp(core)
+            ),
+            Err(_) => println!("  {raw:?}   (not a valid slug; cannot be installed)"),
+        }
     }
     Ok(())
 }
 
 pub fn list(dir: Option<&Path>, json: bool) -> Result<()> {
     let root = skills_dir::resolve(dir)?;
-    let mut found: Vec<(String, Receipt)> = Vec::new();
+    let mut found: Vec<Receipt> = Vec::new();
     let mut foreign: Vec<String> = Vec::new();
 
     if root.is_dir() {
         for entry in std::fs::read_dir(&root).with_context(|| format!("read {}", root.display()))? {
             let entry = entry?;
-            if !entry.path().is_dir() {
-                continue;
-            }
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') {
+            if name.starts_with('.') || !entry.path().is_dir() {
                 continue;
             }
-            match skills_dir::read_receipt(&entry.path()) {
-                Some(r) => found.push((name, r)),
+            match SkillSlug::parse(&name)
+                .ok()
+                .and_then(|s| skills_dir::installed(&root, &s))
+            {
+                Some(r) => found.push(r),
                 // Listed separately rather than hidden: a user needs to see
                 // everything Claude Code will load, not only what we installed.
                 None => foreign.push(name),
             }
         }
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.sort_by(|a, b| a.slug.cmp(&b.slug));
     foreign.sort();
 
     if json {
@@ -316,7 +373,7 @@ pub fn list(dir: Option<&Path>, json: bool) -> Result<()> {
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "dir": root,
-                "installed": found.iter().map(|(_, r)| r).collect::<Vec<_>>(),
+                "installed": found,
                 "other": foreign,
             }))?
         );
@@ -328,8 +385,9 @@ pub fn list(dir: Option<&Path>, json: bool) -> Result<()> {
         println!("  (no skills)");
         return Ok(());
     }
-    for (name, r) in &found {
-        println!("  {name}  {}", r.version);
+    for r in &found {
+        let pin = if r.pinned { "  (pinned)" } else { "" };
+        println!("  {}  {}  from {}{pin}", r.slug, r.version, r.source.core);
     }
     for name in &foreign {
         println!("  {name}  (not installed by asp)");
@@ -337,18 +395,24 @@ pub fn list(dir: Option<&Path>, json: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn uninstall(slug: &str, dir: Option<&Path>) -> Result<()> {
-    let target = skills_dir::resolve(dir)?.join(slug);
-    if !target.exists() {
-        bail!("`{slug}` is not installed");
-    }
-    if !skills_dir::is_ours(&target) {
-        bail!(
-            "{} was not installed by asp. Refusing to delete it.",
-            target.display()
-        );
-    }
-    std::fs::remove_dir_all(&target).with_context(|| format!("remove {}", target.display()))?;
+pub fn uninstall(slug: &SkillSlug, dir: Option<&Path>) -> Result<()> {
+    let root = skills_dir::resolve(dir)?;
+    let refuse = |occupant: Occupant| -> Result<()> {
+        match occupant {
+            Occupant::Nothing => bail!("`{slug}` is not installed"),
+            Occupant::Foreign => bail!(
+                "{} was not installed by asp. Refusing to delete it.",
+                root.join(slug).display()
+            ),
+            Occupant::Ours(_) => Ok(()),
+        }
+    };
+    // Checked before taking the lock (which creates the directory), and again
+    // after, in case another process changed it in between.
+    refuse(skills_dir::occupant(&root, slug))?;
+    let lock = skills_dir::lock(&root, slug)?;
+    refuse(skills_dir::occupant(&root, slug))?;
+    skills_dir::remove(&lock, &root, slug)?;
     println!("Removed `{slug}`.");
     Ok(())
 }
@@ -362,13 +426,9 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn now_rfc3339() -> String {
-    // Avoiding a chrono dependency for one timestamp. Seconds since the epoch
-    // rendered by the platform's `date` is not worth a subprocess either, so a
-    // fixed-format UTC string is assembled by hand.
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    // Avoiding a chrono dependency for one timestamp: a fixed-format UTC string
+    // assembled by hand.
+    let secs = crate::core::now_secs();
     let days = secs / 86_400;
     let tod = secs % 86_400;
     let (y, m, d) = civil_from_days(days as i64);
@@ -413,91 +473,5 @@ mod tests {
         assert_eq!(civil_from_days(19_723), (2024, 1, 1));
         // A leap day, which is where naive date maths usually breaks.
         assert_eq!(civil_from_days(19_782), (2024, 2, 29));
-    }
-
-    /// Build a tar containing one entry, writing the header bytes by hand.
-    ///
-    /// The `tar` crate refuses to *write* a path containing `..`, so a malicious
-    /// archive cannot be produced with its builder — but nothing stops an
-    /// attacker emitting the bytes directly, which is exactly the case the guard
-    /// in `unpack` exists for. So the test emits them directly too.
-    fn raw_tar(name: &str, payload: &[u8]) -> Vec<u8> {
-        let mut header = [0u8; 512];
-        header[..name.len()].copy_from_slice(name.as_bytes());
-        header[100..107].copy_from_slice(b"0000644"); // mode
-        header[108..115].copy_from_slice(b"0000000"); // uid
-        header[116..123].copy_from_slice(b"0000000"); // gid
-        header[124..135].copy_from_slice(format!("{:011o}", payload.len()).as_bytes());
-        header[136..147].copy_from_slice(b"00000000000"); // mtime
-        header[156] = b'0'; // typeflag: regular file
-        header[257..263].copy_from_slice(b"ustar\0");
-        header[263..265].copy_from_slice(b"00");
-
-        // Checksum is computed with the checksum field itself read as spaces.
-        header[148..156].fill(b' ');
-        let sum: u32 = header.iter().map(|&b| b as u32).sum();
-        let chk = format!("{sum:06o}\0 ");
-        header[148..156].copy_from_slice(chk.as_bytes());
-
-        let mut out = header.to_vec();
-        out.extend_from_slice(payload);
-        out.resize(out.len().div_ceil(512) * 512, 0); // pad to a block
-        out.extend_from_slice(&[0u8; 1024]); // two empty blocks terminate a tar
-        out
-    }
-
-    #[test]
-    fn a_bundle_escaping_its_directory_is_rejected() {
-        let compressed =
-            zstd::stream::encode_all(&raw_tar("../escaped.txt", b"pwned")[..], 0).unwrap();
-
-        let tmp = tempfile::tempdir().unwrap();
-        let err = unpack(&compressed, tmp.path()).unwrap_err();
-        assert!(
-            err.to_string().contains("unsafe path"),
-            "expected a path-traversal refusal, got: {err}"
-        );
-        assert!(!tmp.path().parent().unwrap().join("escaped.txt").exists());
-    }
-
-    #[test]
-    fn an_absolute_path_in_a_bundle_is_rejected() {
-        let compressed =
-            zstd::stream::encode_all(&raw_tar("/etc/cron.d/pwn", b"pwned")[..], 0).unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let err = unpack(&compressed, tmp.path()).unwrap_err();
-        assert!(err.to_string().contains("unsafe path"), "got: {err}");
-    }
-
-    #[test]
-    fn something_that_is_not_a_bundle_fails_clearly() {
-        let tmp = tempfile::tempdir().unwrap();
-        let err = unpack(b"this is not zstd at all", tmp.path()).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("decompress"),
-            "the error should name the stage that failed, got: {err:#}"
-        );
-    }
-
-    #[test]
-    fn a_well_formed_bundle_unpacks() {
-        let mut tar_bytes = Vec::new();
-        {
-            let mut builder = tar::Builder::new(&mut tar_bytes);
-            let mut header = tar::Header::new_gnu();
-            let payload = b"---\nname: test\n---\nbody";
-            header.set_size(payload.len() as u64);
-            header.set_mode(0o644);
-            header.set_cksum();
-            builder
-                .append_data(&mut header, "SKILL.md", &payload[..])
-                .unwrap();
-            builder.finish().unwrap();
-        }
-        let compressed = zstd::stream::encode_all(&tar_bytes[..], 0).unwrap();
-
-        let tmp = tempfile::tempdir().unwrap();
-        unpack(&compressed, tmp.path()).unwrap();
-        assert!(tmp.path().join("SKILL.md").is_file());
     }
 }

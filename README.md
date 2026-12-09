@@ -1,70 +1,115 @@
-# asp — the AgentSkillsPro CLI
+# asp: the AgentSkillsPro CLI
 
-[![CI](https://github.com/agentskillspro/cli/actions/workflows/ci.yml/badge.svg)](https://github.com/agentskillspro/cli/actions/workflows/ci.yml)
+[![CI](https://github.com/agentskillspro/asp/actions/workflows/ci.yml/badge.svg)](https://github.com/agentskillspro/asp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 `asp` is the command line for [AgentSkillsPro](https://agentskillspro.com), a
 marketplace for Agent Skills (`SKILL.md` folders). It finds a skill, installs it
-where Claude Code will actually load it, and buys it if it is paid. It also
-scaffolds, checks and publishes your own skills, and talks to a self-hosted
+where Claude Code will actually load it, checks it is the bundle the publisher
+signed, and buys it if it is paid. It also scaffolds, checks, security-scans and
+publishes your own skills, and talks to a self-hosted
 [kungfu](https://github.com/agentskillspro/kungfu) server the same way it talks
 to the public marketplace.
 
 ```bash
-npx agentskillspro search "contract review"
-npx agentskillspro install contract-review
+npx agentskillspro search "release notes"
+npx agentskillspro install release-notes
 ```
 
-It is a single static binary with no runtime dependencies. Status: pre-1.0, so
-commands and output may still change between minor versions (see
-[CHANGELOG.md](CHANGELOG.md)).
+One static binary with no runtime dependencies. Status: pre-1.0, so commands and
+output may still change between minor versions (see [CHANGELOG.md](CHANGELOG.md)).
+
+## A real session
+
+Every image below is the actual output of the command it shows. They come from
+`scripts/screenshots.sh`, which runs `asp` against a local AgentSkillsPro stack
+and records the terminal. Nothing is drawn by hand.
+
+**Find a skill, read it, install it.** Installs verify the bundle's SHA-256 and
+the publisher's signature before anything lands in `~/.claude/skills`.
+
+![asp search note](docs/screenshots/search.svg)
+
+![asp show release-notes](docs/screenshots/show.svg)
+
+![asp install release-notes](docs/screenshots/install.svg)
+
+![asp list](docs/screenshots/list.svg)
+
+**Sign in from the terminal.** A device code, approved in any browser. No
+secret is typed into your shell.
+
+![asp login](docs/screenshots/login.svg)
+
+**Write, check and publish your own.**
+
+![asp new release-notes](docs/screenshots/new.svg)
+
+![asp verify ./release-notes](docs/screenshots/verify.svg)
+
+![asp scan ./release-notes](docs/screenshots/scan.svg)
+
+![asp publish ./release-notes](docs/screenshots/publish.svg)
 
 ## Install
 
 Pick one. Each gives you an `asp` command.
 
-**Cargo** (any platform with a Rust toolchain, 1.82 or newer):
+**npm** (Node 18 or newer). Prebuilt binaries for linux-x64 and linux-arm64
+(static, so glibc and musl/Alpine both work), darwin-x64, darwin-arm64 and
+win32-x64:
+
+```bash
+npm install -g agentskillspro    # or once, without installing: npx agentskillspro <command>
+```
+
+**Cargo** (any platform, Rust 1.89 or newer):
 
 ```bash
 cargo install agentskillspro
 ```
 
-**npm** (prebuilt binaries for linux-x64, linux-arm64, darwin-x64, darwin-arm64
-and win32-x64):
-
-```bash
-npm install -g agentskillspro    # or run it once with: npx agentskillspro <command>
-```
-
 **GitHub Releases**: download the archive for your platform from
-[Releases](https://github.com/agentskillspro/cli/releases), check it against the
-`.sha256` file published beside it, and put `asp` on your `PATH`:
+[Releases](https://github.com/agentskillspro/asp/releases), check it, and put
+`asp` on your `PATH`:
 
 ```bash
-curl -LO https://github.com/agentskillspro/cli/releases/latest/download/asp-linux-x86_64.tar.gz
-curl -LO https://github.com/agentskillspro/cli/releases/latest/download/asp-linux-x86_64.tar.gz.sha256
-sha256sum -c asp-linux-x86_64.tar.gz.sha256      # macOS: shasum -a 256 -c ...
-tar -xzf asp-linux-x86_64.tar.gz && sudo mv asp /usr/local/bin/
+curl -LO https://github.com/agentskillspro/asp/releases/latest/download/asp-linux-x86_64.tar.gz
+curl -LO https://github.com/agentskillspro/asp/releases/latest/download/asp-linux-x86_64.tar.gz.sha256
+sha256sum -c asp-linux-x86_64.tar.gz.sha256        # macOS: shasum -a 256 -c ...
+gh attestation verify asp-linux-x86_64.tar.gz --repo agentskillspro/asp   # optional: build provenance
+tar -xzf asp-linux-x86_64.tar.gz && sudo mv asp-linux-x86_64/asp /usr/local/bin/
 ```
 
 Archives: `asp-linux-x86_64.tar.gz`, `asp-linux-arm64.tar.gz`,
-`asp-darwin-x86_64.tar.gz`, `asp-darwin-arm64.tar.gz`, `asp-windows-x86_64.zip`.
+`asp-darwin-x86_64.tar.gz`, `asp-darwin-arm64.tar.gz` and
+`asp-windows-x86_64.zip`. Each unpacks to `asp-<platform>/` with the binary,
+`LICENSE` and this README. Other platforms (Windows on ARM, for example) can use
+`cargo install`.
 
 ## Quickstart
 
 ```bash
-asp search "meeting notes"            # browse; no account needed
-asp show meeting-notes                # price, version, quality score
-asp install meeting-notes             # into ~/.claude/skills/meeting-notes/
-asp list                              # what is installed (and what is not ours)
-asp upgrade --dry-run                 # what would change; `asp upgrade` to do it
+asp search "release notes"         # browse; no account needed
+asp show release-notes             # version, price, quality score, description
+asp install release-notes          # verified, then into ~/.claude/skills/release-notes/
+asp list                           # what is installed, where from, and what is not ours
+asp upgrade --dry-run              # what would change; `asp upgrade` to do it
 
-asp login                             # needed for paid skills and publishing
-asp buy credit-analyst                # opens a checkout; installs once it is paid
+asp login                          # needed for paid skills and for publishing
+asp buy credit-analyst             # prints a checkout link; install once it is paid
+```
 
-asp new "my skill"                    # scaffold your own
-asp verify my-skill && asp scan my-skill
-asp publish my-skill                  # list it on the marketplace
+Publishing your own:
+
+```bash
+asp new release-notes              # scaffold ./release-notes/SKILL.md
+$EDITOR release-notes/SKILL.md     # write the description and the steps (required:
+                                   #   publish refuses the scaffold's placeholder)
+asp verify ./release-notes         # structure and frontmatter
+asp scan ./release-notes           # security scan, offline
+asp package ./release-notes --list # exactly which files would be published
+asp publish ./release-notes        # list it on the marketplace
 ```
 
 Browsing and installing free skills need no account at all.
@@ -72,38 +117,36 @@ Browsing and installing free skills need no account at all.
 ## Commands
 
 ```
-  authoring (no account, no network)
-asp new <name>               scaffold a skill that will actually fire
-asp verify [path]            structural check
-asp scan [path]              security scan, runs locally
-asp test [path] [--input]    what the model sees; runs it if you ask
-asp package [path]           build the .tar.zst bundle
-asp doctor                   where things are and whether they answer
+  authoring (offline)
+asp new <name>                     scaffold a skill
+asp verify [path]                  structural and frontmatter check
+asp scan [path]                    security scan of exactly what would be packaged
+asp package [path] [--list]        build the .tar.zst bundle, or list its contents
+asp test [path] [--input JSON]     what the model sees; with --input, run the
+                                   core's published copy (needs a kungfu core)
 
   the catalogue
-asp login                    sign in (browser, or a code on a headless box)
-asp logout / whoami
-asp search <query>           search
-asp show <slug>              price, version, quality score
-asp install <slug>           install into ~/.claude/skills/
-asp list [--purchased]       what is installed, or what you have bought
-asp uninstall <slug>         remove it
-asp publish [path]           list it
-asp buy <slug> [--crypto]    buy a paid skill (12% off in crypto)
+asp login / logout / whoami        sign in (device code, or --with-key for CI)
+asp search <query>                 search
+asp show <slug>                    version, price, quality, description
+asp install <slug>                 verify and install into ~/.claude/skills/
+asp list [--purchased]             what is installed, or what you have bought
+asp uninstall <slug>               remove a skill asp installed
+asp publish [path] [--resume]      list it; --resume finishes an interrupted upload
+asp buy <slug> [--crypto]          buy a paid skill (12% off in crypto)
 
   versions
-asp pin <slug> / unpin       hold a skill where it is
-asp upgrade [--dry-run]      bring things up to date, skipping pins
-asp deps <slug>              packages, tools and skills it needs
+asp pin <slug> / unpin <slug>      hold a skill at its installed version
+asp upgrade [--dry-run]            bring skills up to date, skipping pins
+asp deps <slug>                    packages, tools and skills it needs
 
-  execution
-asp run <skill> --input '{}' run it (needs a self-hosted core)
-
-  backends
+  execution and backends
+asp run <slug> --input '{}'        run it (needs a self-hosted kungfu core)
 asp core list / add / use / remove
+asp doctor                         where things are, and whether the core answers
 ```
 
-Every read command takes `--json`, so `asp` is usable from scripts.
+Read commands take `--json`, so `asp` is usable from scripts.
 `asp <command> --help` documents each one.
 
 ## Where skills go
@@ -113,17 +156,50 @@ Every read command takes `--json`, so `asp` is usable from scripts.
 skill installed inside a repo belongs to that repo. Override with `--dir` or
 `CLAUDE_SKILLS_DIR`.
 
-Two things `asp` will never do:
+Every install leaves a `.agentskillspro.json` receipt beside the skill, recording
+the version, the core and server it came from, and the key that signed it. `asp`
+relies on it:
 
-- **Overwrite a skill it did not install.** Every install leaves a
-  `.agentskillspro.json` receipt beside the skill. A directory without one is
-  your own work, and `install` and `uninstall` both refuse to touch it.
-- **Leave a half-installed skill behind.** Bundles unpack to a staging directory
-  and are moved into place atomically. An interrupted download leaves nothing,
-  rather than a partial skill that Claude Code would load and act on.
+- **It never touches a skill it did not install.** A directory without a
+  matching receipt is your own work; `install`, `uninstall` and `upgrade` refuse
+  to replace or delete it.
+- **It never leaves a half-installed skill.** Bundles unpack into a private
+  staging directory. The old version is kept until the new one is in place, and
+  restored if anything fails. Concurrent installs of the same skill wait for
+  each other.
+- **It does not quietly switch sources.** Installing a skill of the same name
+  from a different core needs `--switch-source`.
 
-`list` shows skills it did not install too, flagged, because Claude Code will
-load those as well.
+`list` also shows skills it did not install, flagged, because Claude Code loads
+those too.
+
+## Trust and safety
+
+What `asp` checks before a skill reaches Claude Code:
+
+- **Integrity and origin.** A marketplace download must come with a SHA-256,
+  and the bytes must match it. When the core publishes signing keys
+  (`/.well-known/asp-pubkey.json`), the bundle must carry a valid Ed25519
+  signature from one of them, or the install is refused. There is no override.
+  If a core publishes no keys, `asp` installs and says plainly that the bundle
+  is unsigned.
+- **Safe unpacking.** Bundles may contain only regular files and directories:
+  no symlinks, hard links or devices. Every path is validated identically on
+  every platform (no `..`, absolute paths, `\` or drive letters). Downloads are
+  capped at 64 MiB, and unpacking at 256 MiB, 10,000 files and 64 MiB per file.
+- **Transport.** Cores and bundle URLs must be `https://` (only `localhost`,
+  `127.0.0.0/8` and `::1` may use plain http). `asp` never follows a redirect
+  from a core, and never sends a credential to a different origin.
+- **Publishing.** `asp publish`, `package` and `scan` work on one file list:
+  dotfiles and dot-directories (`.env`, `.git`, ...), `target/`, `node_modules/`,
+  `dist/`, `__pycache__/` and bundle archives are never included, and a symlink
+  is an error rather than something to follow. `asp package --list` shows
+  exactly what would be uploaded. Limits: 1,000 files, 50 MiB unpacked and
+  10 MiB packed.
+- **The scan** (`asp scan`) flags dangerous patterns, prompt injection and
+  hidden characters in every text file it would publish, and reports binaries it
+  could not inspect. A scan that could not read everything says `Incomplete`,
+  not `Clean`.
 
 ## Signing in
 
@@ -144,8 +220,8 @@ asp login --with-key aspk_...    # or set ASP_API_KEY and run `asp login`
 
 ## Configuration
 
-`asp` keeps one file, `config.toml`, in an `agentskillspro` directory under
-your platform's config directory, written with mode `0600`:
+`asp` keeps one file, `config.toml`, in an `agentskillspro` directory under your
+platform's config directory:
 
 | Platform | Path |
 |---|---|
@@ -153,13 +229,18 @@ your platform's config directory, written with mode `0600`:
 | macOS | `~/Library/Application Support/agentskillspro/config.toml` |
 | Windows | `%APPDATA%\agentskillspro\config.toml` |
 
-It holds your signed-in key and any cores you have added. Environment variables:
+On Unix the file is `0600` and its directory `0700`; looser permissions are
+tightened, a symlinked config is refused, and every write is atomic. It holds
+your cores and, for each one, the credential that core issued. A credential is
+bound to the server it came from: if a core's URL changes, `asp` stops sending
+its credential and asks you to sign in again.
 
 | Variable | Purpose |
 |---|---|
 | `ASP_API_URL` | API base for the cloud core. Defaults to `https://api.agentskillspro.com`. |
 | `ASP_API_KEY` | Key for `asp login` to use instead of the browser flow (same as `--with-key`). |
 | `ASP_CORE` | Which backend to use, same as `--core`. |
+| `ASP_CONFIG_DIR` | Use this directory for `config.toml` instead of the platform default. |
 | `CLAUDE_SKILLS_DIR` | Where skills install. |
 
 ## Cores: cloud or self-hosted
@@ -174,30 +255,29 @@ The thing `asp` talks to is a **core**, and there are two kinds:
   execution (`asp run`).
 
 ```bash
-asp core add work https://kungfu.acme.internal --api-key ...
+asp core add work https://kungfu.example.com --api-key ...
 asp --core work search payroll
 asp core use work        # make it the default
 asp core use cloud       # and back
 ```
 
-Same commands, same output. You can evaluate on the public marketplace and move
-on-prem without relearning anything or rewriting a script.
-
-They are not identical, and `asp` does not pretend otherwise: it asks each core
-what it supports (`GET /v1/capabilities`) and says so plainly. `buy` against
-your own server says there is no marketplace to buy from; `run` against the
-cloud says to point at a kungfu server.
+Same commands, same output. They are not identical, and `asp` does not pretend
+otherwise: it asks each core what it supports (`GET /v1/capabilities`) and says
+so plainly. `buy` against your own server says there is no marketplace to buy
+from; `run` against the cloud says to point at a kungfu server;
+`search --verified` and `--vertical` are refused on kungfu rather than silently
+ignored.
 
 Credentials are stored per core, because the two authenticate differently: an
-`aspk_` key for the marketplace, an `X-API-Key` for kungfu. A cloud key is never
-sent to an internal host, and `core add` refuses a credential of the wrong type
-for the server it just probed.
+`aspk_` key for the marketplace, an `X-API-Key` for kungfu. Each is sent only to
+the server that issued it.
 
-Installing from the marketplace unpacks a packaged bundle byte for byte.
-Installing from a kungfu server fetches the files and **rebuilds SKILL.md**,
-because the server parses frontmatter away and serves the instructions
-separately. `name`, `description` and `version` come back; other frontmatter
-keys are lost. If you need the file preserved exactly, publish it.
+Installing from the marketplace unpacks the signed bundle byte for byte.
+Installing from a kungfu server fetches the files and **rebuilds `SKILL.md`**,
+because the server serves the frontmatter and the instructions separately:
+`name`, `description` and `version` come back, other frontmatter keys are lost.
+A file the server lists but will not serve fails the install rather than
+leaving a partial skill. If you need the file preserved exactly, publish it.
 
 ## Declaring dependencies
 
@@ -205,7 +285,8 @@ keys are lost. If you need the file preserved exactly, publish it.
 
 - **runtime**: `python:pandas`, `system:jq`. Found by reading the skill's
   scripts. These must already exist on the machine.
-- **skills**: other skills to install, declared by you in the frontmatter.
+- **skills**: other skills to install, declared by you in the frontmatter. `asp
+  deps` prints one `asp install` command for each one that is missing.
 
 Declare skill dependencies in the mapping form:
 
@@ -215,19 +296,17 @@ dependencies:
     version: "^1.0"
 ```
 
-Bare strings (`- contract-review`) are read here too, but **a kungfu server
-will refuse to load a skill that uses them**. Use the mapping form if the skill
-will ever live on a self-hosted core.
-
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | fine |
-| 1 | something failed |
-| 3 | the skill needs buying first (`asp buy <slug>`), or a purchase is still pending |
+| 1 | something failed (including an `upgrade` where anything failed, an unhealthy `doctor`, or an incomplete `scan`) |
+| 2 | usage error: bad arguments, an invalid slug, conflicting flags |
+| 3 | not allowed yet: the skill needs buying (`asp buy <slug>`), a purchase is still pending, or you need to sign in |
 | 4 | `scan` found something critical |
 | 5 | the skill ran and failed (as opposed to not running) |
+| 6 | `publish` created the listing but the bundle did not land; finish with `asp publish <path> --resume` |
 
 3 is separate on purpose: for a marketplace client, "you have not bought this"
 is a normal answer, and a script should be able to branch on it without parsing
@@ -239,42 +318,49 @@ prose.
 |---|---|
 | **asp** | this: the client for the marketplace and for self-hosted cores |
 | [**kungfu**](https://github.com/agentskillspro/kungfu) | the self-hosted skills *server*: WASM sandbox, private registry, runs behind your firewall. Its security scanner is ported here so `asp scan` works offline |
-| [**pruf**](https://pruf.agentskillspro.com) | the skill linter. `asp verify` does structural checks; `pruf` answers the harder question of whether a skill actually fires |
+| [**pruf**](https://github.com/agentskillspro/pruf) | the skill linter. `asp verify` does structural checks; `pruf` answers the harder question of whether a skill actually fires |
+| [**serum**](https://github.com/agentskillspro/serum) | behavioural testing for the model behind the skill |
 
 ## Development
 
-You need Rust 1.82 or newer. Everything below works from a plain clone of this
+You need Rust 1.89 or newer. Everything below works from a plain clone of this
 repository; nothing private is required.
 
 ```bash
 cargo build                                   # target/debug/asp
-cargo test                                    # unit tests, no network
+cargo test                                    # unit tests + integration tests against a mock core
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
+The integration tests (`tests/*.rs`) drive the real binary against an
+in-process mock core, so hostile bundles, redirects, signatures and publish
+contents are all tested without a network.
+
 The npm launcher lives in `packages/npm/agentskillspro`:
 
 ```bash
-cd packages/npm/agentskillspro && npm install && npm run build
+cd packages/npm/agentskillspro && npm ci && npm run build
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
-### End-to-end tests (optional, maintainers)
+### Maintainers: end-to-end tests and screenshots
 
 `tests/e2e/run.sh` drives the real binary against a local AgentSkillsPro API
-(Postgres in Docker) and, if a checkout is present, a kungfu server. The API
-source is not public, so this suite is for maintainers who have it; contributors
-do not need it, and CI does not run it. The unit tests cover the CLI's own logic.
+(Postgres and MinIO in Docker, bundle signing on) and, if a checkout is present,
+a kungfu server. `scripts/screenshots.sh` uses the same stack to regenerate the
+images in this README. The API source is not public, so both are for
+maintainers who have it; contributors do not need them, and CI does not run
+them.
 
 ```bash
 API_DIR=/path/to/api KUNGFU_DIR=/path/to/kungfu tests/e2e/run.sh
+API_DIR=/path/to/api scripts/screenshots.sh
 ```
 
-If `KUNGFU_DIR` (default `/tmp/kungfu-e2e`) does not exist, the kungfu checks
-are skipped rather than failed. The script header documents
-the other knobs (`PG_PORT`, `E2E_S3`, `KEEP`, `SKIP_BUILD`).
+The script headers document the other knobs (`PG_PORT`, `E2E_S3`, `E2E_SIGN`,
+`KEEP`, `SKIP_BUILD`).
 
 ## Security
 
