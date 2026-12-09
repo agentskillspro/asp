@@ -27,6 +27,26 @@ mod scan;
 mod search;
 mod skills_dir;
 
+// Shared domain logic, wired into the commands in the next change.
+#[allow(dead_code)]
+mod bundle;
+#[allow(dead_code)]
+mod checks;
+#[allow(dead_code)]
+mod frontmatter;
+#[allow(dead_code)]
+mod hint;
+#[allow(dead_code)]
+mod manifest;
+#[allow(dead_code)]
+mod paths;
+#[allow(dead_code)]
+mod signing;
+#[allow(dead_code)]
+mod slug;
+#[allow(dead_code)]
+mod transport;
+
 #[derive(Parser)]
 #[command(
     name = "asp",

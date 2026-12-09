@@ -2,7 +2,7 @@
 name = "agentskillspro"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.89"
 license = "MIT"
 description = "asp: install, verify and buy Agent Skills from the AgentSkillsPro marketplace."
 homepage = "https://agentskillspro.com"
@@ -22,25 +22,35 @@ path = "src/main.rs"
 # Deliberately small. This is a consumer CLI: no WASM runtime, no web server, no
 # embedded UI. Every dependency here is on the path of `install`.
 anyhow    = "1"
+# Bundle signatures: standard base64 Ed25519 keys and signatures, exactly as the
+# API's `asp-sign` crate produces them.
+base64    = "0.22"
 clap      = { version = "4", features = ["derive", "env"] }
 dirs      = "5"
-flate2    = "1"
-indicatif = "0.17"
-# rustls, not native TLS: one static binary that works the same on a bare Alpine
-# container and a corporate macOS laptop, with no OpenSSL to find at runtime.
-reqwest   = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+ed25519-dalek = "2"
+# rustls, not native TLS: one binary that works the same on a bare container and
+# a corporate macOS laptop, with no OpenSSL to find at runtime.
+reqwest   = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 regex     = "1"
 serde     = { version = "1", features = ["derive"] }
 serde_json = "1"
+# SKILL.md frontmatter. A real YAML parser: the hand-written one accepted
+# invalid metadata and changed valid values.
+serde_norway = "0.9"
 sha2      = "0.10"
 thiserror = "2"
 tar       = "0.4"
+# Unique staging directories and private, atomically-renamed config writes.
+tempfile  = "3"
 tokio     = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 toml      = "0.8"
+url       = "2"
 zstd      = "0.13"
 
 [dev-dependencies]
-tempfile = "3"
+# The public integration suite (tests/): a local mock HTTP server standing in
+# for the API, a kungfu server and object storage.
+wiremock  = "0.6"
 
 [profile.release]
 lto = "thin"
