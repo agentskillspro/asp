@@ -1,17 +1,24 @@
-//! The AgentSkillsPro API client.
+//! The client for a core: the AgentSkillsPro API or a kungfu server.
 //!
-//! One place that knows how to talk to `api.agentskillspro.com`, so the command
-//! modules deal in values rather than URLs and status codes.
+//! One place that knows how to talk to a core, so the command modules deal in
+//! values rather than URLs and status codes. Transport rules (https, no
+//! redirects on authenticated calls, URL-free storage errors) live in
+//! [`crate::transport`]; this module only uses them.
 //!
 //! Two response shapes get named types rather than `serde_json::Value`, because
-//! they are the ones users see: a skill, and a purchase. Everything else is
-//! passed through as JSON.
+//! they are the ones users see: a skill, and a download.
 
-use anyhow::{anyhow, Context, Result};
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::config;
 use crate::core::{self, Capability, Core, Kind};
+use crate::paths::RelPath;
+use crate::signing::{KeyDocument, PublishedKey};
+use crate::slug::SkillSlug;
+use crate::transport;
 
 /// A marketplace listing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,8 +37,18 @@ pub struct Skill {
     pub version: String,
     #[serde(default)]
     pub verified: bool,
-    #[serde(default)]
-    pub quality: i64,
+    /// Quality score out of 100, or `None` when the skill has not been scored
+    /// yet. The API stores 0 for a newly published skill and kungfu has no
+    /// score at all; both mean "not scored", never "scored zero".
+    #[serde(default, deserialize_with = "quality_or_unscored")]
+    pub quality: Option<u32>,
+}
+
+fn quality_or_unscored<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let raw: Option<f64> = Option::deserialize(d)?;
+    Ok(raw
+        .filter(|q| *q > 0.0)
+        .map(|q| q.round().clamp(0.0, 100.0) as u32))
 }
 
 impl Skill {
@@ -45,16 +62,22 @@ impl Skill {
     }
 }
 
-/// Where to fetch a skill's bundle from.
+/// Where to fetch a skill's bundle from, and what it must turn out to be.
 #[derive(Debug, Deserialize)]
 pub struct Download {
+    #[serde(default)]
+    pub slug: Option<String>,
     pub bundle_url: String,
     #[serde(default)]
     pub version: Option<String>,
-    /// `None` until the packaging pipeline records one. A missing digest means
-    /// *unverified*, never *valid*.
+    /// Lowercase hex SHA-256 of the bundle. A cloud core must supply it.
     #[serde(default)]
     pub sha256: Option<String>,
+    /// Standard-base64 Ed25519 signature; see [`crate::signing`].
+    #[serde(default)]
+    pub signature: Option<String>,
+    #[serde(default)]
+    pub key_id: Option<String>,
 }
 
 /// Errors a command needs to distinguish, rather than just print.
@@ -70,66 +93,70 @@ pub enum ApiError {
     #[error("{}", .0.unauthorized_hint())]
     Unauthorized(Kind),
     /// The name is already taken.
-    ///
-    /// Its own variant because the fix is "pick another name", which no other
-    /// error here suggests. It arrived as a 402 until the server learned to tell
-    /// a name collision from a missing payout account.
     #[error("{0}")]
     Conflict(String),
-    /// Signed in, but this workspace is not allowed to do it.
-    ///
-    /// Distinct from [`ApiError::Unauthorized`] because the remedies have nothing
-    /// in common. Telling someone to sign in when they already are sends them
-    /// round a loop that cannot end: the credential is fine, the plan is not.
+    /// Signed in, but not allowed to do this. The message is specific to the
+    /// kind of core: a plan limit on the marketplace, a key's permissions on
+    /// kungfu.
     #[error("{0}")]
     Forbidden(String),
-    /// No such skill.
-    #[error("no skill called `{0}`")]
+    /// No such thing.
+    #[error("{0}")]
     NotFound(String),
     /// The feature is not configured on the server.
     #[error("{0}")]
     NotImplemented(String),
+    /// The server refused what was sent (422).
+    #[error("{0}")]
+    Unprocessable(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
 
+/// What a request was for, so errors can say so.
+#[derive(Clone, Copy)]
+struct Op<'a> {
+    /// "download", "search", "publish" — used in sentences like "not allowed to …".
+    action: &'a str,
+    /// The skill it concerned, if any.
+    skill: Option<&'a str>,
+}
+
+fn op<'a>(action: &'a str, skill: Option<&'a str>) -> Op<'a> {
+    Op { action, skill }
+}
+
+/// Timeout for calls to a core.
+const API_TIMEOUT: Duration = Duration::from_secs(30);
+/// Timeout for whole bundle transfers.
+const STORAGE_TIMEOUT: Duration = Duration::from_secs(300);
+
 pub struct Client {
     http: reqwest::Client,
     /// Which backend this client talks to. Every request goes through
-    /// `core.authorize`, so a cloud token can never reach an on-prem host.
+    /// `core.authorize`, so a credential only ever reaches the origin that
+    /// issued it.
     core: Core,
     /// Profile name, for error messages that need to name it.
     name: String,
 }
 
 impl Client {
-    fn http() -> Result<reqwest::Client> {
-        reqwest::Client::builder()
-            .user_agent(concat!("asp/", env!("CARGO_PKG_VERSION")))
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .context("build HTTP client")
-    }
-
-    /// A client against an explicit core.
+    /// A client against an explicit core. Refuses a URL the transport policy
+    /// does not allow before anything is sent.
     pub fn for_core(name: &str, core: Core) -> Result<Self> {
+        transport::check_url(&core.url, &format!("URL of core `{name}`"))?;
+        if core.has_stale_credential() {
+            eprintln!(
+                "warning: core `{name}` now points at {}, not where its stored credential \
+                 was issued; the credential will not be sent. Sign in again for this URL.",
+                core.url
+            );
+        }
         Ok(Self {
-            http: Self::http()?,
+            http: transport::api_client(API_TIMEOUT)?,
             core,
             name: name.to_string(),
-        })
-    }
-
-    /// A bare client for one URL, used by `login` before any core exists.
-    pub fn new(token: Option<String>) -> Result<Self> {
-        Ok(Self {
-            http: Self::http()?,
-            core: Core {
-                url: config::api_url(),
-                token,
-                ..Core::cloud()
-            },
-            name: core::CLOUD.to_string(),
         })
     }
 
@@ -154,10 +181,17 @@ impl Client {
         &self.core.url
     }
 
-    /// Contact the core and record what it can do. Doubles as a reachability
-    /// check for `doctor`.
-    pub async fn probe(&mut self) -> Result<()> {
-        self.core = core::probe(&self.http, self.core.clone()).await?;
+    /// The core's normalised origin, the identity receipts record.
+    pub fn core_origin(&self) -> String {
+        self.core.origin().unwrap_or_else(|| self.core.url.clone())
+    }
+
+    /// Contact the core and record what it can do. With `force`, always goes
+    /// to the network — `doctor`'s health check must not be answered from a
+    /// cache.
+    pub async fn probe(&mut self, force: bool) -> Result<()> {
+        self.core = core::probe(&self.http, self.core.clone(), force).await?;
+        self.persist();
         Ok(())
     }
 
@@ -166,28 +200,40 @@ impl Client {
         self.core
             .capabilities
             .iter()
-            .map(|c| format!("{c:?}").to_lowercase())
+            .map(|c| c.name().to_string())
             .collect()
     }
 
     /// Refuse a command this core cannot serve, probing first if what we know is
-    /// stale.
+    /// missing or older than the cache TTL.
     ///
     /// Asking beats inferring from a 404, which is indistinguishable from a
     /// typo, an outage, or a proxy in the way.
     pub async fn require(&mut self, cap: Capability) -> Result<()> {
-        if self.core.capabilities.is_empty() {
-            self.core = core::probe(&self.http, self.core.clone()).await?;
-            // Persist so the next command does not pay the round trip.
-            let mut cfg = config::load()?;
-            if let Some(stored) = cfg.cores.profiles.get_mut(&self.name) {
-                stored.capabilities.clone_from(&self.core.capabilities);
-                stored.probed_at = self.core.probed_at;
-                stored.kind = self.core.kind;
-                let _ = config::save(&cfg);
-            }
+        if !self.core.probe_is_fresh() {
+            self.probe(true).await?;
         }
         self.core.require(cap)
+    }
+
+    /// Save what was learned about this core (capabilities, kind, signing
+    /// keys) so the next command does not pay the round trip. Only for a stored
+    /// profile that still has the same URL; best effort.
+    fn persist(&self) {
+        let Ok(mut cfg) = config::load() else {
+            return;
+        };
+        if let Some(stored) = cfg.cores.profiles.get_mut(&self.name) {
+            if stored.url != self.core.url {
+                return;
+            }
+            stored.kind = self.core.kind;
+            stored.capabilities.clone_from(&self.core.capabilities);
+            stored.probed_at = self.core.probed_at;
+            stored.signing_keys.clone_from(&self.core.signing_keys);
+            stored.keys_fetched_at = self.core.keys_fetched_at;
+            let _ = config::save(&cfg);
+        }
     }
 
     pub fn is_authenticated(&self) -> bool {
@@ -201,34 +247,63 @@ impl Client {
         )
     }
 
+    async fn send(&self, rb: reqwest::RequestBuilder) -> Result<reqwest::Response, ApiError> {
+        rb.send()
+            .await
+            .map_err(|e| ApiError::Other(anyhow!("cannot reach `{}`: {e}", self.name)))
+    }
+
     /// Map a response to the errors callers actually branch on.
     async fn decode<T: for<'de> Deserialize<'de>>(
         &self,
         res: reqwest::Response,
-        what: &str,
+        op: Op<'_>,
     ) -> Result<T, ApiError> {
         let status = res.status();
         if status.is_success() {
-            return res
-                .json::<T>()
-                .await
-                .map_err(|e| ApiError::Other(anyhow!("unexpected response for {what}: {e}")));
+            return res.json::<T>().await.map_err(|e| {
+                ApiError::Other(anyhow!("unexpected response to {}: {e}", op.action))
+            });
+        }
+        let subject = op.skill.unwrap_or(op.action);
+        if status.is_redirection() {
+            return Err(ApiError::Other(anyhow!(
+                "`{}` answered {status} with a redirect. asp does not follow redirects on \
+                 calls that can carry credentials; check the core's URL (`asp core list`) \
+                 — it may need to be the https:// address it redirects to",
+                self.name
+            )));
         }
         let body = res.text().await.unwrap_or_default();
         Err(match status.as_u16() {
             401 => ApiError::Unauthorized(self.core.kind),
-            403 => ApiError::Forbidden(format!(
-                "this workspace is not allowed to {what}. \
-                 The credential is valid — the plan does not include it. \
-                 See https://console.agentskillspro.com/billing"
+            403 => ApiError::Forbidden(match self.core.kind {
+                Kind::AgentSkillsPro => format!(
+                    "this workspace is not allowed to {}. The credential is valid — the \
+                     plan does not include it. See https://console.agentskillspro.com/billing",
+                    op.action
+                ),
+                Kind::Kungfu => format!(
+                    "the kungfu server `{}` refused to {} (403 Forbidden): the API key is \
+                     valid but not permitted to do this. Ask the server's administrator.",
+                    self.name, op.action
+                ),
+            }),
+            402 => ApiError::PaymentRequired(subject.to_string()),
+            409 => ApiError::Conflict(format!("`{subject}` is already taken on this server")),
+            404 => ApiError::NotFound(match op.skill {
+                Some(s) => format!("no skill called `{s}` on `{}`", self.name),
+                None => format!(
+                    "`{}` has nothing at that address ({})",
+                    self.name, op.action
+                ),
+            }),
+            422 => ApiError::Unprocessable(format!("`{}` refused it: {}", self.name, body.trim())),
+            501 => ApiError::NotImplemented(format!(
+                "the server has not enabled this yet ({})",
+                op.action
             )),
-            402 => ApiError::PaymentRequired(what.to_string()),
-            409 => ApiError::Conflict(format!("`{what}` is already taken on this server")),
-            404 => ApiError::NotFound(what.to_string()),
-            501 => {
-                ApiError::NotImplemented(format!("the server has not enabled this yet ({what})"))
-            }
-            _ => ApiError::Other(anyhow!("{status} from the API: {}", body.trim())),
+            _ => ApiError::Other(anyhow!("{status} from `{}`: {}", self.name, body.trim())),
         })
     }
 
@@ -241,9 +316,25 @@ impl Client {
     ) -> Result<Vec<Skill>, ApiError> {
         // A kungfu server has no search endpoint -- it serves the whole
         // registry and expects the client to narrow it. That is fine: an
-        // on-prem catalogue is an org's own skills, hundreds at most, where the
-        // marketplace is tens of thousands and needs a real index.
+        // on-prem catalogue is an org's own skills, hundreds at most.
         if self.core.kind == Kind::Kungfu {
+            // It has no verified seals and no verticals either, so those
+            // filters cannot be applied. Ignoring them would return unverified
+            // skills to someone who asked for verified ones.
+            let mut unsupported = Vec::new();
+            if verified {
+                unsupported.push("--verified (kungfu has no verification seals)");
+            }
+            if vertical.is_some() {
+                unsupported.push("--vertical (kungfu has no verticals)");
+            }
+            if !unsupported.is_empty() {
+                return Err(ApiError::Other(anyhow!(
+                    "`{}` is a kungfu server, which cannot filter by {}",
+                    self.name,
+                    unsupported.join(" or ")
+                )));
+            }
             let all = self.kungfu_list().await?;
             let needle = q.to_lowercase();
             return Ok(all
@@ -267,16 +358,14 @@ impl Client {
         if verified {
             r = r.query(&[("verified", "true")]);
         }
-        let res = r.send().await.map_err(|e| ApiError::Other(e.into()))?;
-        self.decode(res, "search").await
+        let res = self.send(r).await?;
+        self.decode(res, op("search", None)).await
     }
 
     /// Every skill a kungfu server knows about, mapped onto [`Skill`].
     ///
-    /// kungfu's `SkillMetadata` has no price, vertical or quality score -- those
-    /// are marketplace concepts. They come back as defaults rather than being
-    /// faked, so `search` output against an on-prem core is honestly sparse
-    /// rather than plausibly wrong.
+    /// kungfu has no price, vertical or quality score -- those are marketplace
+    /// concepts. They come back empty rather than being faked.
     async fn kungfu_list(&self) -> Result<Vec<Skill>, ApiError> {
         #[derive(Deserialize)]
         struct KungfuSkill {
@@ -288,11 +377,9 @@ impl Client {
         }
 
         let res = self
-            .req(reqwest::Method::GET, "/v1/skills")
-            .send()
-            .await
-            .map_err(|e| ApiError::Other(e.into()))?;
-        let raw: Vec<KungfuSkill> = self.decode(res, "skills").await?;
+            .send(self.req(reqwest::Method::GET, "/v1/skills"))
+            .await?;
+        let raw: Vec<KungfuSkill> = self.decode(res, op("list skills", None)).await?;
         Ok(raw
             .into_iter()
             .map(|k| Skill {
@@ -304,77 +391,113 @@ impl Client {
                 price_cents: 0,
                 version: k.version,
                 verified: false,
-                quality: 0,
+                quality: None,
             })
             .collect())
     }
 
-    pub async fn skill(&self, slug: &str) -> Result<Skill, ApiError> {
+    pub async fn skill(&self, slug: &SkillSlug) -> Result<Skill, ApiError> {
         if self.core.kind == Kind::Kungfu {
             return self
                 .kungfu_list()
                 .await?
                 .into_iter()
-                .find(|s| s.slug == slug)
-                .ok_or_else(|| ApiError::NotFound(slug.to_string()));
+                .find(|s| s.slug == slug.as_str())
+                .ok_or_else(|| {
+                    ApiError::NotFound(format!("no skill called `{slug}` on `{}`", self.name))
+                });
         }
         let res = self
-            .req(reqwest::Method::GET, &format!("/v1/skills/{slug}"))
-            .send()
+            .send(self.req(reqwest::Method::GET, &format!("/v1/skills/{slug}")))
+            .await?;
+        self.decode(res, op("look up the skill", Some(slug.as_str())))
             .await
-            .map_err(|e| ApiError::Other(e.into()))?;
-        self.decode(res, slug).await
     }
 
-    pub async fn download(&self, slug: &str) -> Result<Download, ApiError> {
+    pub async fn download(&self, slug: &SkillSlug) -> Result<Download, ApiError> {
         let res = self
-            .req(reqwest::Method::GET, &format!("/v1/skills/{slug}/download"))
+            .send(self.req(reqwest::Method::GET, &format!("/v1/skills/{slug}/download")))
+            .await?;
+        self.decode(res, op("download it", Some(slug.as_str())))
+            .await
+    }
+
+    /// The core's bundle-signing keys, from cache when fresh unless `force`.
+    ///
+    /// A 404 means the server predates signing: the same as publishing none.
+    /// Anything else that is not a key document is an error — an outage must
+    /// not be mistaken for "this core does not sign".
+    pub async fn signing_keys(&mut self, force: bool) -> Result<Vec<PublishedKey>> {
+        if !force && self.core.keys_are_fresh() {
+            return Ok(self.core.signing_keys.clone().unwrap_or_default());
+        }
+        let res = self
+            .http
+            .get(format!("{}/.well-known/asp-pubkey.json", self.core.url))
             .send()
             .await
-            .map_err(|e| ApiError::Other(e.into()))?;
-        self.decode(res, slug).await
+            .map_err(|e| anyhow!("cannot fetch `{}`'s signing keys: {e}", self.name))?;
+        let keys = match res.status().as_u16() {
+            200 => {
+                res.json::<KeyDocument>()
+                    .await
+                    .with_context(|| {
+                        format!("`{}` published a malformed signing-key document", self.name)
+                    })?
+                    .keys
+            }
+            404 => Vec::new(),
+            s => bail!(
+                "cannot fetch `{}`'s signing keys: the server answered {s}",
+                self.name
+            ),
+        };
+        self.core.signing_keys = Some(keys.clone());
+        self.core.keys_fetched_at = Some(core::now_secs());
+        self.persist();
+        Ok(keys)
     }
 
     pub async fn entitlements(&self) -> Result<serde_json::Value, ApiError> {
         let res = self
-            .req(reqwest::Method::GET, "/v1/entitlements")
-            .send()
-            .await
-            .map_err(|e| ApiError::Other(e.into()))?;
-        self.decode(res, "entitlements").await
+            .send(self.req(reqwest::Method::GET, "/v1/entitlements"))
+            .await?;
+        self.decode(res, op("list purchases", None)).await
     }
 
-    pub async fn purchase(&self, slug: &str, crypto: bool) -> Result<serde_json::Value, ApiError> {
+    pub async fn purchase(
+        &self,
+        slug: &SkillSlug,
+        crypto: bool,
+    ) -> Result<serde_json::Value, ApiError> {
         let method = if crypto { "crypto" } else { "card" };
         let res = self
-            .req(
-                reqwest::Method::POST,
-                &format!("/v1/marketplace/{slug}/purchase"),
+            .send(
+                self.req(
+                    reqwest::Method::POST,
+                    &format!("/v1/marketplace/{slug}/purchase"),
+                )
+                .query(&[("method", method)]),
             )
-            .query(&[("method", method)])
-            .send()
-            .await
-            .map_err(|e| ApiError::Other(e.into()))?;
-        self.decode(res, slug).await
+            .await?;
+        self.decode(res, op("buy it", Some(slug.as_str()))).await
     }
 
     pub async fn session(&self) -> Result<serde_json::Value, ApiError> {
         let res = self
-            .req(reqwest::Method::GET, "/v1/auth/session")
-            .send()
-            .await
-            .map_err(|e| ApiError::Other(e.into()))?;
-        self.decode(res, "session").await
+            .send(self.req(reqwest::Method::GET, "/v1/auth/session"))
+            .await?;
+        self.decode(res, op("read the session", None)).await
     }
 
     pub async fn publish(&self, body: serde_json::Value) -> Result<serde_json::Value, ApiError> {
         let res = self
-            .req(reqwest::Method::POST, "/v1/marketplace/listings")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| ApiError::Other(e.into()))?;
-        self.decode(res, "publish").await
+            .send(
+                self.req(reqwest::Method::POST, "/v1/marketplace/listings")
+                    .json(&body),
+            )
+            .await?;
+        self.decode(res, op("publish", None)).await
     }
 
     /// Create a skill on a kungfu server (`POST /v1/skills`).
@@ -383,59 +506,53 @@ impl Client {
         body: serde_json::Value,
     ) -> Result<serde_json::Value, ApiError> {
         let res = self
-            .req(reqwest::Method::POST, "/v1/skills")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| ApiError::Other(e.into()))?;
-        self.decode(res, "publish").await
+            .send(self.req(reqwest::Method::POST, "/v1/skills").json(&body))
+            .await?;
+        self.decode(res, op("publish", None)).await
     }
 
-    /// Ask where to upload a listing's bundle.
-    pub async fn bundle_upload_url(&self, slug: &str) -> Result<serde_json::Value, ApiError> {
+    /// Ask where to upload a listing's bundle. Allowed again on a listing the
+    /// caller owns, which is what makes `publish --resume` possible.
+    pub async fn bundle_upload_url(&self, slug: &SkillSlug) -> Result<serde_json::Value, ApiError> {
         let res = self
-            .req(
+            .send(self.req(
                 reqwest::Method::POST,
                 &format!("/v1/marketplace/listings/{slug}/bundle"),
-            )
-            .send()
+            ))
+            .await?;
+        self.decode(res, op("upload a bundle for it", Some(slug.as_str())))
             .await
-            .map_err(|e| ApiError::Other(e.into()))?;
-        self.decode(res, "request a bundle upload URL").await
     }
 
     /// PUT the bundle straight at object storage.
     ///
-    /// Deliberately not through the API: the presigned URL is the grant, and
-    /// streaming megabytes through a scale-to-zero pod to reach the same bucket
-    /// would hold it open for the whole upload. No bearer token is sent — the
-    /// signature IS the authorisation, and forwarding ours to a third-party host
-    /// would leak it.
+    /// Deliberately not through the API: the presigned URL is the grant. No
+    /// credential of ours is sent, the URL must pass the transport policy, and
+    /// no error repeats the URL (its query string is the grant).
     pub async fn put_bundle(&self, url: &str, bytes: Vec<u8>) -> Result<()> {
-        let res = reqwest::Client::new()
+        transport::check_url(url, "bundle upload URL")?;
+        let res = transport::storage_client(STORAGE_TIMEOUT)?
             .put(url)
             .body(bytes)
             .send()
             .await
-            .context("could not reach the bundle store")?;
+            .map_err(|e| transport::storage_error("could not reach the bundle store", e))?;
         if !res.status().is_success() {
-            let status = res.status();
-            anyhow::bail!("the bundle store refused the upload: {status}");
+            bail!("the bundle store refused the upload: {}", res.status());
         }
         Ok(())
     }
 
     /// Have the server fetch back what was uploaded, scan it and record its hash.
-    pub async fn confirm_bundle(&self, slug: &str) -> Result<serde_json::Value, ApiError> {
+    pub async fn confirm_bundle(&self, slug: &SkillSlug) -> Result<serde_json::Value, ApiError> {
         let res = self
-            .req(
+            .send(self.req(
                 reqwest::Method::POST,
                 &format!("/v1/marketplace/listings/{slug}/bundle/confirm"),
-            )
-            .send()
+            ))
+            .await?;
+        self.decode(res, op("confirm the bundle", Some(slug.as_str())))
             .await
-            .map_err(|e| ApiError::Other(e.into()))?;
-        self.decode(res, "confirm the bundle").await
     }
 
     /// Run a skill on a kungfu server.
@@ -444,50 +561,46 @@ impl Client {
     /// cannot do this has already been turned away with an explanation.
     pub async fn execute(
         &self,
-        skill: &str,
+        skill: &SkillSlug,
         arguments: serde_json::Value,
     ) -> Result<serde_json::Value, ApiError> {
-        let res = self
-            .req(reqwest::Method::POST, "/v1/skills/execute")
-            .json(&serde_json::json!({
-                "skill_name": skill,
-                "arguments": arguments,
-            }))
-            .send()
-            .await
-            .map_err(|e| ApiError::Other(e.into()))?;
-        self.decode(res, skill).await
+        let res =
+            self.send(self.req(reqwest::Method::POST, "/v1/skills/execute").json(
+                &serde_json::json!({
+                    "skill_name": skill.as_str(),
+                    "arguments": arguments,
+                }),
+            ))
+            .await?;
+        self.decode(res, op("run it", Some(skill.as_str()))).await
     }
 
     /// Every file of a skill, fetched from a kungfu server.
     ///
-    /// On-prem there is no packaged bundle to presign — the server holds the
-    /// skill as files, so the CLI reassembles it. One call to
-    /// `/v1/skills/:name` carries the metadata, the instructions and the file
-    /// list together.
+    /// On-prem there is no packaged bundle — the server holds the skill as
+    /// files, so the CLI reassembles it. Every path the server names is checked
+    /// against [`RelPath`] before it is used, and **every listed file must
+    /// arrive**: a file the server lists but will not serve fails the install
+    /// rather than producing a skill silently missing a script. (kungfu's
+    /// content endpoint serves text, so a skill shipping a binary such as a
+    /// `.wasm` module cannot be installed through it — that is reported as
+    /// such.)
     ///
     /// # SKILL.md is rebuilt, and the rebuild is lossy
     ///
-    /// The server parses frontmatter away and serves the instructions separately
-    /// — that is what it wants to hand a model. So the frontmatter is
-    /// reconstructed from the metadata it does expose: `name`, `description` and
-    /// `version`. Any other key the author wrote — `dependencies`, `license`,
-    /// `allowed-tools` — is not in the response and cannot be recovered.
-    ///
-    /// That is a real limitation, not an oversight: the name and description are
-    /// what Claude Code matches on, so the installed skill fires correctly, but a
-    /// round trip through an on-prem core is not byte-identical to the author's
-    /// original. Publishing through the marketplace, which stores the packaged
-    /// bundle verbatim, is.
-    ///
-    /// `version` is what the listing reported. kungfu's details response does
-    /// not carry one, so without it the rebuilt SKILL.md silently lost its
-    /// version even though the receipt recorded it.
+    /// The server parses frontmatter away and serves the instructions
+    /// separately. So the frontmatter is reconstructed — properly serialised —
+    /// from the metadata it does expose: `name`, `description` and `version`.
+    /// Any other key the author wrote (`dependencies`, `license`, …) is not in
+    /// the response and cannot be recovered. The name and description are what
+    /// Claude Code matches on, so the installed skill fires correctly; it is
+    /// just not byte-identical to the author's original.
     pub async fn kungfu_fetch(
         &self,
-        slug: &str,
+        slug: &SkillSlug,
         version: &str,
-    ) -> Result<Vec<(String, String)>, ApiError> {
+        limits: &crate::bundle::Limits,
+    ) -> Result<Vec<(RelPath, Vec<u8>)>, ApiError> {
         #[derive(Deserialize)]
         struct FileInfo {
             path: String,
@@ -506,71 +619,92 @@ impl Client {
         }
 
         let res = self
-            .req(reqwest::Method::GET, &format!("/v1/skills/{slug}"))
-            .send()
-            .await
-            .map_err(|e| ApiError::Other(e.into()))?;
-        let details: Details = self.decode(res, slug).await?;
+            .send(self.req(reqwest::Method::GET, &format!("/v1/skills/{slug}")))
+            .await?;
+        let details: Details = self
+            .decode(res, op("fetch the skill", Some(slug.as_str())))
+            .await?;
 
-        let mut out = Vec::new();
-
-        let mut fm = String::from("---\n");
-        fm.push_str(&format!("name: {}\n", details.name));
-        if !details.description.is_empty() {
-            fm.push_str(&format!("description: {}\n", details.description));
-        }
         let version = if details.version.is_empty() {
             version
         } else {
             details.version.as_str()
         };
-        if !version.is_empty() && version != "unknown" {
-            fm.push_str(&format!("version: {version}\n"));
-        }
-        fm.push_str("---\n\n");
-        fm.push_str(&details.instructions);
-        fm.push('\n');
-        out.push(("SKILL.md".to_string(), fm));
+        let skill_md = crate::frontmatter::render(
+            &details.name,
+            Some(&details.description),
+            Some(version).filter(|v| *v != "unknown"),
+            &details.instructions,
+        );
+        let mut out = vec![(
+            RelPath::parse("SKILL.md").expect("SKILL.md is a valid path"),
+            skill_md.into_bytes(),
+        )];
 
+        if details.files.len() > limits.entries {
+            return Err(ApiError::Other(anyhow!(
+                "`{slug}` lists more than {} files",
+                limits.entries
+            )));
+        }
+        let mut total = 0u64;
         for f in details.files {
-            if f.path == "SKILL.md" {
+            let rel = RelPath::parse(&f.path)
+                .map_err(|e| ApiError::Other(anyhow!("the server listed an {e}")))?;
+            if rel.as_str() == "SKILL.md" {
                 continue; // rebuilt above
             }
-            let res = self
-                .req(reqwest::Method::GET, "/v1/skills/content")
-                .query(&[("skill", slug), ("path", f.path.as_str())])
-                .send()
-                .await
-                .map_err(|e| ApiError::Other(e.into()))?;
-            if !res.status().is_success() {
-                // One unreadable auxiliary file should not sink the install.
-                continue;
+            if rel
+                .components()
+                .any(|c| c.eq_ignore_ascii_case(crate::skills_dir::RECEIPT))
+            {
+                return Err(ApiError::Other(anyhow!(
+                    "the server listed {}, a name reserved for asp's install receipt",
+                    crate::skills_dir::RECEIPT
+                )));
             }
-            let body = res
-                .text()
+            let res = self
+                .send(
+                    self.req(reqwest::Method::GET, "/v1/skills/content")
+                        .query(&[("skill", slug.as_str()), ("path", rel.as_str())]),
+                )
+                .await?;
+            let status = res.status();
+            if !status.is_success() {
+                return Err(ApiError::Other(anyhow!(
+                    "`{}` would not serve `{rel}` from `{slug}` ({status}). kungfu serves skill \
+                     files as text, so a skill with a binary file cannot be installed through \
+                     it; nothing was installed.",
+                    self.name
+                )));
+            }
+            let body = read_capped(res, limits.entry, "file")
                 .await
-                .map_err(|e| ApiError::Other(anyhow!("reading {}: {e}", f.path)))?;
-            out.push((f.path, body));
+                .map_err(|e| ApiError::Other(e.context(format!("reading `{rel}`"))))?;
+            total += body.len() as u64;
+            if total > limits.expanded {
+                return Err(ApiError::Other(anyhow!(
+                    "`{slug}` is larger than {} MiB",
+                    limits.expanded / 1024 / 1024
+                )));
+            }
+            out.push((rel, body));
         }
         Ok(out)
     }
 
-    /// Fetch bytes from an arbitrary (presigned) URL.
+    /// Fetch a bundle from a (presigned) URL, at most `cap` bytes.
     ///
-    /// Deliberately does **not** attach the bearer token: the URL already
-    /// carries its own signature, and sending our credential to whatever host
-    /// the API named would leak it if that host were ever wrong.
-    pub async fn fetch_bundle(&self, url: &str) -> Result<Vec<u8>> {
-        let res = self
-            .http
+    /// Deliberately does **not** attach a credential: the URL carries its own
+    /// grant, and sending ours to whatever host the API named would leak it if
+    /// that host were ever wrong. Reports status codes, never the URL.
+    pub async fn fetch_bundle(&self, url: &str, cap: u64) -> Result<Vec<u8>> {
+        transport::check_url(url, "bundle URL")?;
+        let res = transport::storage_client(STORAGE_TIMEOUT)?
             .get(url)
             .send()
             .await
-            .context("could not reach the bundle store")?;
-
-        // Report the status, never the URL. A presigned URL carries its own
-        // credential in the query string, so echoing it into an error message
-        // puts a working download link into scrollback, CI logs and bug reports.
+            .map_err(|e| transport::storage_error("could not reach the bundle store", e))?;
         let status = res.status();
         if !status.is_success() {
             let hint = if status.as_u16() == 404 {
@@ -578,9 +712,9 @@ impl Client {
             } else {
                 ""
             };
-            anyhow::bail!("the bundle store returned {status}{hint}");
+            bail!("the bundle store returned {status}{hint}");
         }
-        Ok(res.bytes().await.context("read bundle body")?.to_vec())
+        read_capped(res, cap, "bundle").await
     }
 
     // -- device login ----------------------------------------------------
@@ -591,9 +725,10 @@ impl Client {
             .post(format!("{}/v1/auth/device/start", self.core.url))
             .send()
             .await
-            .context("start device login")?
-            .error_for_status()
-            .context("the server refused to start a login")?;
+            .context("start device login")?;
+        if !res.status().is_success() {
+            bail!("the server refused to start a login ({})", res.status());
+        }
         res.json().await.context("decode device start")
     }
 
@@ -618,6 +753,32 @@ impl Client {
     }
 }
 
+/// Read a response body, failing as soon as it exceeds `cap` bytes. Errors
+/// never include the URL.
+async fn read_capped(mut res: reqwest::Response, cap: u64, what: &str) -> Result<Vec<u8>> {
+    let too_big = || {
+        anyhow!(
+            "the {what} is larger than {} MiB; refusing it",
+            cap / 1024 / 1024
+        )
+    };
+    if res.content_length().is_some_and(|n| n > cap) {
+        return Err(too_big());
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = res
+        .chunk()
+        .await
+        .map_err(|e| transport::storage_error(&format!("reading the {what} failed"), e))?
+    {
+        if out.len() as u64 + chunk.len() as u64 > cap {
+            return Err(too_big());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Deserialize)]
 pub struct DeviceStart {
     pub device_code: String,
@@ -637,23 +798,36 @@ pub struct DeviceGrant {
 mod tests {
     use super::*;
 
+    fn skill(json: &str) -> Skill {
+        serde_json::from_str(json).unwrap()
+    }
+
     #[test]
     fn free_skills_say_free_rather_than_zero_dollars() {
-        let mut s = Skill {
-            slug: "x".into(),
-            name: "X".into(),
-            description: String::new(),
-            vertical: String::new(),
-            category: String::new(),
-            price_cents: 0,
-            version: "1.0.0".into(),
-            verified: true,
-            quality: 90,
-        };
+        let mut s = skill(r#"{"slug":"x","name":"X","price_cents":0}"#);
         assert_eq!(s.price(), "free");
         s.price_cents = 9900;
         assert_eq!(s.price(), "$99.00");
         s.price_cents = 1499;
         assert_eq!(s.price(), "$14.99");
+    }
+
+    #[test]
+    fn a_zero_quality_score_means_not_scored_yet() {
+        assert_eq!(
+            skill(r#"{"slug":"x","name":"x","quality":0}"#).quality,
+            None
+        );
+        assert_eq!(skill(r#"{"slug":"x","name":"x"}"#).quality, None);
+        assert_eq!(
+            skill(r#"{"slug":"x","name":"x","quality":null}"#).quality,
+            None
+        );
+        assert_eq!(
+            skill(r#"{"slug":"x","name":"x","quality":87}"#).quality,
+            Some(87)
+        );
+        let out = serde_json::to_value(skill(r#"{"slug":"x","name":"x","quality":0}"#)).unwrap();
+        assert!(out["quality"].is_null());
     }
 }

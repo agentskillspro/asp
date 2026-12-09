@@ -2,41 +2,68 @@
 //!
 //! Login is the device-code flow: this process shows a short code, the user
 //! approves it in a browser wherever they have one, and we poll until a machine
-//! key comes back. See `asp_auth::device` on the API side for why the handoff is
-//! split that way.
+//! key comes back. It signs in to — and stores the key on — the core it was
+//! pointed at (`--core`, else the selected one, else `cloud`), bound to that
+//! core's origin. There is no other place a credential lives.
 
 use anyhow::{bail, Context, Result};
 
 use crate::api::Client;
 use crate::config;
+use crate::core::Kind;
+use crate::hint;
 
-/// Sign in.
-pub async fn login(with_key: Option<String>, no_browser: bool) -> Result<()> {
+/// Sign in to an AgentSkillsPro core.
+pub async fn login(core: Option<&str>, with_key: Option<String>, no_browser: bool) -> Result<()> {
+    let cfg = config::load()?;
+    let (name, mut target) = cfg.cores().resolve(core)?;
+    if target.kind == Kind::Kungfu {
+        bail!(
+            "`{name}` is a kungfu server, which has no accounts to sign in to. It takes an \
+             API key: `asp core add {name} {} --api-key ...`",
+            target.url
+        );
+    }
+    // The client signs in without whatever credential the profile held.
+    target.clear_credentials();
+
     // The non-interactive path, for CI: a key minted in the console and handed
     // over as a secret. Verified before storing, so a typo fails now rather than
     // on some later command.
-    if let Some(key) = with_key {
-        let client = Client::new(Some(key.clone()))?;
-        let session = client
+    let (token, workspace_id) = if let Some(key) = with_key {
+        let mut probe = target.clone();
+        probe.set_token(key.clone(), None);
+        let session = Client::for_core(&name, probe)?
             .session()
             .await
             .context("that key was not accepted")?;
-        let workspace_id = session["workspace_id"]
+        let ws = session["workspace_id"]
             .as_str()
             .unwrap_or_default()
             .to_string();
-        // Mutate rather than replace: constructing a fresh Config here would
-        // discard every configured core, so signing in would silently forget
-        // the on-prem servers someone had set up.
-        let mut cfg = config::load()?;
-        cfg.token = Some(key);
-        cfg.workspace_id = Some(workspace_id.clone());
-        config::save(&cfg)?;
-        println!("Signed in to workspace {workspace_id}.");
-        return Ok(());
-    }
+        (key, ws)
+    } else {
+        let client = Client::for_core(&name, target.clone())?;
+        let grant = device_flow(&client, no_browser).await?;
+        (grant.token, grant.workspace_id)
+    };
 
-    let client = Client::new(None)?;
+    // Mutate rather than replace: constructing a fresh Config here would
+    // discard every configured core.
+    let mut cfg = config::load()?;
+    let stored = cfg
+        .cores
+        .profiles
+        .entry(name.clone())
+        .or_insert_with(|| target.clone());
+    stored.set_token(token, Some(workspace_id.clone()));
+    config::save(&cfg)?;
+
+    println!("Signed in to workspace {workspace_id} on `{name}`.");
+    Ok(())
+}
+
+async fn device_flow(client: &Client, no_browser: bool) -> Result<crate::api::DeviceGrant> {
     let start = client.device_start().await?;
 
     let url = if no_browser {
@@ -52,9 +79,7 @@ pub async fn login(with_key: Option<String>, no_browser: bool) -> Result<()> {
     println!("Waiting for approval… (Ctrl-C to cancel)");
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(start.expires_in);
-    // The server tells us how fast it will tolerate being polled. Honour it
-    // rather than picking our own interval — a client that ignores it gets 429s
-    // and looks broken to the user.
+    // The server tells us how fast it will tolerate being polled. Honour it.
     let interval = std::time::Duration::from_secs(start.interval.max(1));
 
     loop {
@@ -64,17 +89,12 @@ pub async fn login(with_key: Option<String>, no_browser: bool) -> Result<()> {
         tokio::time::sleep(interval).await;
 
         if let Some(grant) = client.device_poll(&start.device_code).await? {
-            let mut cfg = config::load()?;
-            cfg.token = Some(grant.token);
-            cfg.workspace_id = Some(grant.workspace_id.clone());
-            config::save(&cfg)?;
             println!();
-            println!("Signed in to workspace {}.", grant.workspace_id);
             println!(
                 "A key named `cli` now exists on that workspace; revoke it any time \
                  from the console."
             );
-            return Ok(());
+            return Ok(grant);
         }
     }
 }
@@ -93,13 +113,11 @@ pub fn logout() -> Result<()> {
 /// Who the stored credential belongs to, on the selected core.
 ///
 /// A kungfu server has no notion of accounts -- it takes one shared API key --
-/// so there is nobody to ask about. It used to send the marketplace session
-/// request there anyway whenever an on-prem core was selected, and report the
-/// resulting 404 as "no skill called `session`".
+/// so there is nobody to ask about.
 pub async fn whoami(core: Option<&str>, json: bool) -> Result<()> {
     let client = Client::resolve(core)?;
 
-    if client.core_kind() == crate::core::Kind::Kungfu {
+    if client.core_kind() == Kind::Kungfu {
         let signed_in = client.is_authenticated();
         if json {
             println!(
@@ -132,9 +150,12 @@ pub async fn whoami(core: Option<&str>, json: bool) -> Result<()> {
 
     if !client.is_authenticated() {
         if json {
-            println!("{}", serde_json::json!({ "signed_in": false }));
+            println!(
+                "{}",
+                serde_json::json!({ "signed_in": false, "core": client.core_name() })
+            );
         } else {
-            println!("Not signed in. Run `asp login`.");
+            println!("Not signed in. Run `{} login`.", hint::asp(core));
         }
         return Ok(());
     }
@@ -146,6 +167,7 @@ pub async fn whoami(core: Option<&str>, json: bool) -> Result<()> {
         return Ok(());
     }
 
+    println!("core:       {} ({})", client.core_name(), client.core_url());
     println!(
         "workspace:  {}",
         session["workspace_id"].as_str().unwrap_or("?")

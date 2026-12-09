@@ -5,7 +5,12 @@
 
 use anyhow::{bail, Result};
 
-use crate::api::Client;
+use crate::api::{Client, Skill};
+use crate::hint;
+use crate::slug::SkillSlug;
+
+/// Widest description shown in a search result line.
+const DESCRIPTION_WIDTH: usize = 70;
 
 pub async fn search(
     core: Option<&str>,
@@ -42,20 +47,36 @@ pub async fn search(
         .min(40);
     for s in &hits {
         let seal = if s.verified { "✓" } else { " " };
-        println!("{seal} {:<w$}  {:>8}  {}", s.slug, s.price(), s.name, w = w);
+        println!(
+            "{seal} {:<w$}  {:>8}  {}",
+            s.slug,
+            s.price(),
+            one_line(&s.description, DESCRIPTION_WIDTH),
+        );
     }
     println!();
     // Name the core. With both a cloud and an on-prem profile configured,
     // "nothing matched" is ambiguous unless you know which catalogue was asked.
     println!(
-        "{} result(s) from `{}`. Install one with:  asp install <slug>",
+        "{} result(s) from `{}`. Install one with:  {} install <slug>",
         hits.len(),
-        client.core_name()
+        client.core_name(),
+        hint::asp(core)
     );
     Ok(())
 }
 
-pub async fn show(core: Option<&str>, slug: &str, json: bool) -> Result<()> {
+/// `text` on one line, cut at a character boundary to at most `max` chars.
+fn one_line(text: &str, max: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let cut: String = flat.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+pub async fn show(core: Option<&str>, slug: &SkillSlug, json: bool) -> Result<()> {
     let client = Client::resolve(core)?;
     let s = client.skill(slug).await?;
 
@@ -63,24 +84,56 @@ pub async fn show(core: Option<&str>, slug: &str, json: bool) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&s)?);
         return Ok(());
     }
+    print_skill(&s, core);
+    Ok(())
+}
 
-    println!("{}  ({})", s.name, s.slug);
+fn print_skill(s: &Skill, core: Option<&str>) {
+    if s.name == s.slug || s.name.is_empty() {
+        println!("{}", s.slug);
+    } else {
+        println!("{}  ({})", s.name, s.slug);
+    }
     println!();
     if !s.description.is_empty() {
         println!("{}", s.description);
         println!();
     }
-    println!("version    {}", s.version);
+    let or_dash = |v: &str| {
+        if v.is_empty() {
+            "—".to_string()
+        } else {
+            v.to_string()
+        }
+    };
+    println!("version    {}", or_dash(&s.version));
     println!("price      {}", s.price());
-    println!("vertical   {}", s.vertical);
-    println!("category   {}", s.category);
+    println!("vertical   {}", or_dash(&s.vertical));
+    println!("category   {}", or_dash(&s.category));
     println!("verified   {}", if s.verified { "yes" } else { "no" });
-    println!("quality    {}/100", s.quality);
-    println!();
-    if s.price_cents == 0 {
-        println!("    asp install {}", s.slug);
-    } else {
-        println!("    asp buy {}", s.slug);
+    match s.quality {
+        Some(q) => println!("quality    {q}/100"),
+        None => println!("quality    not scored yet"),
     }
-    Ok(())
+    println!();
+    let asp = hint::asp(core);
+    if s.price_cents == 0 {
+        println!("    {asp} install {}", s.slug);
+    } else {
+        println!("    {asp} buy {}", s.slug);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptions_are_flattened_and_truncated_on_a_char_boundary() {
+        assert_eq!(one_line("a\n  b", 10), "a b");
+        let long = "é".repeat(100);
+        let out = one_line(&long, 10);
+        assert_eq!(out.chars().count(), 10);
+        assert!(out.ends_with('…'));
+    }
 }

@@ -12,40 +12,34 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
-mod api;
+// Commands: clap dispatch lands in one of these, which orchestrate.
 mod auth;
-mod config;
-mod core;
 mod cores_cmd;
-mod depscan;
 mod exec;
 mod install;
 mod local;
 mod pins;
 mod publish;
-mod scan;
 mod search;
-mod skills_dir;
 
-// Shared domain logic, wired into the commands in the next change.
-#[allow(dead_code)]
+// Shared domain logic the commands are built from.
+mod api;
 mod bundle;
-#[allow(dead_code)]
 mod checks;
-#[allow(dead_code)]
+mod config;
+mod core;
+mod depscan;
 mod frontmatter;
-#[allow(dead_code)]
 mod hint;
-#[allow(dead_code)]
 mod manifest;
-#[allow(dead_code)]
 mod paths;
-#[allow(dead_code)]
+mod scan;
 mod signing;
-#[allow(dead_code)]
+mod skills_dir;
 mod slug;
-#[allow(dead_code)]
 mod transport;
+
+use crate::slug::SkillSlug;
 
 #[derive(Parser)]
 #[command(
@@ -100,7 +94,7 @@ enum Commands {
         #[command(subcommand)]
         command: CoreCmd,
     },
-    /// Sign in to AgentSkillsPro.
+    /// Sign in to AgentSkillsPro (the selected core, or the one --core names).
     Login {
         /// Use an API key instead of the browser flow. For CI, where there is
         /// no browser to approve in.
@@ -134,19 +128,23 @@ enum Commands {
     },
     /// Show everything known about one skill.
     Show {
-        slug: String,
+        slug: SkillSlug,
         #[arg(long)]
         json: bool,
     },
     /// Install a skill.
     Install {
-        slug: String,
+        slug: SkillSlug,
         /// Install somewhere other than the default skills directory.
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Reinstall even if this version is already present.
         #[arg(long)]
         force: bool,
+        /// Replace an installed skill of the same name that came from a
+        /// different core.
+        #[arg(long)]
+        switch_source: bool,
     },
     /// List installed skills.
     List {
@@ -161,16 +159,16 @@ enum Commands {
     },
     /// Remove an installed skill.
     Uninstall {
-        slug: String,
+        slug: SkillSlug,
         #[arg(long)]
         dir: Option<PathBuf>,
     },
     /// Run a skill. Needs a core that executes — a self-hosted kungfu server.
     Run {
         /// Skill name as the server knows it.
-        skill: String,
+        skill: SkillSlug,
         /// JSON arguments, e.g. --input '{"text":"hello"}'.
-        #[arg(long, short)]
+        #[arg(long, short, conflicts_with = "input_file")]
         input: Option<String>,
         /// Read JSON arguments from a file.
         #[arg(long)]
@@ -180,19 +178,19 @@ enum Commands {
     },
     /// Hold a skill at its installed version.
     Pin {
-        slug: String,
+        slug: SkillSlug,
         #[arg(long)]
         dir: Option<PathBuf>,
     },
     /// Release a pin.
     Unpin {
-        slug: String,
+        slug: SkillSlug,
         #[arg(long)]
         dir: Option<PathBuf>,
     },
     /// Show what a skill depends on.
     Deps {
-        slug: String,
+        slug: SkillSlug,
         #[arg(long)]
         dir: Option<PathBuf>,
         #[arg(long)]
@@ -201,7 +199,7 @@ enum Commands {
     /// Bring installed skills up to date. Pinned ones are skipped.
     Upgrade {
         /// Upgrade only this skill.
-        slug: Option<String>,
+        slug: Option<SkillSlug>,
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Show what would change without changing it.
@@ -210,7 +208,7 @@ enum Commands {
     },
     /// Buy a paid skill.
     Buy {
-        slug: String,
+        slug: SkillSlug,
         /// Pay in crypto through Telegram — 12% off the list price.
         #[arg(long)]
         crypto: bool,
@@ -236,11 +234,12 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Show what the model sees, and optionally run the skill.
+    /// Show what the model sees, and optionally run the core's copy of it.
     Test {
         #[arg(default_value = ".")]
         path: PathBuf,
-        /// Run it with these JSON arguments (needs a core that executes).
+        /// Also run the skill, as published on a core that executes, with these
+        /// JSON arguments. Runs the core's copy, not the local files.
         #[arg(long, short)]
         input: Option<String>,
         #[arg(long)]
@@ -251,10 +250,14 @@ enum Commands {
         #[arg(default_value = ".")]
         path: PathBuf,
         /// Where to write the .tar.zst.
-        #[arg(long, short)]
+        #[arg(long, short, conflicts_with = "list")]
         output: Option<PathBuf>,
+        /// Only list the files that would be packaged, and what is left out.
+        #[arg(long)]
+        list: bool,
     },
     /// Show where skills install, which core is active, and whether it answers.
+    /// Exits 1 when something is wrong.
     Doctor {
         #[arg(long)]
         json: bool,
@@ -277,6 +280,10 @@ enum Commands {
         /// Visible only to your own workspace.
         #[arg(long)]
         private: bool,
+        /// Finish an earlier publish whose bundle upload failed: upload the
+        /// bundle to the listing you already own instead of creating one.
+        #[arg(long, conflicts_with_all = ["price_cents", "private"])]
+        resume: bool,
     },
 }
 
@@ -311,7 +318,7 @@ async fn run() -> Result<i32> {
         Commands::Login {
             with_key,
             no_browser,
-        } => auth::login(with_key, no_browser).await.map(|_| 0),
+        } => auth::login(core, with_key, no_browser).await.map(|_| 0),
         Commands::Logout => auth::logout().map(|_| 0),
         Commands::Whoami { json } => auth::whoami(core, json).await.map(|_| 0),
         Commands::Search {
@@ -331,8 +338,17 @@ async fn run() -> Result<i32> {
         .await
         .map(|_| 0),
         Commands::Show { slug, json } => search::show(core, &slug, json).await.map(|_| 0),
-        Commands::Install { slug, dir, force } => {
-            install::install(core, &slug, dir.as_deref(), force).await
+        Commands::Install {
+            slug,
+            dir,
+            force,
+            switch_source,
+        } => {
+            let opts = install::Options {
+                force,
+                switch_source,
+            };
+            install::install(core, &slug, dir.as_deref(), opts).await
         }
         Commands::List {
             purchased,
@@ -356,7 +372,7 @@ async fn run() -> Result<i32> {
         Commands::Unpin { slug, dir } => pins::pin(&slug, dir.as_deref(), false).map(|_| 0),
         Commands::Deps { slug, dir, json } => pins::deps(&slug, dir.as_deref(), json).map(|_| 0),
         Commands::Upgrade { slug, dir, dry_run } => {
-            pins::upgrade(core, slug.as_deref(), dir.as_deref(), dry_run).await
+            pins::upgrade(core, slug.as_ref(), dir.as_deref(), dry_run).await
         }
         Commands::Buy {
             slug,
@@ -372,15 +388,16 @@ async fn run() -> Result<i32> {
         Commands::Test { path, input, json } => {
             local::test(core, &path, input.as_deref(), json).await
         }
-        Commands::Package { path, output } => local::package(&path, output.as_deref()).map(|_| 0),
-        Commands::Doctor { json } => local::doctor(core, json).await.map(|_| 0),
+        Commands::Package { path, output, list } => {
+            local::package(&path, output.as_deref(), list).map(|_| 0)
+        }
+        Commands::Doctor { json } => local::doctor(core, json).await,
         Commands::Verify { path, json } => publish::verify(&path, json).map(|ok| i32::from(!ok)),
         Commands::Publish {
             path,
             price_cents,
             private,
-        } => publish::publish(core, &path, price_cents, private)
-            .await
-            .map(|_| 0),
+            resume,
+        } => publish::publish(core, &path, price_cents, private, resume).await,
     }
 }

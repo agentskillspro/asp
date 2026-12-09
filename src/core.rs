@@ -18,21 +18,34 @@
 //! time somebody gets it wrong they publish an internal skill to the public
 //! marketplace. Naming them makes the choice explicit and hard to fumble.
 //!
-//! ## Why credentials are per-core
+//! ## Why credentials are per-core, and bound to an origin
 //!
 //! The two backends authenticate differently — ASP takes
-//! `Authorization: Bearer aspk_…`, a kungfu server takes `X-API-Key`. Storing
-//! the credential on the profile rather than globally is what stops a
-//! marketplace token being sent to an internal host. That failure would be
-//! silent and would leave a live credential in somebody else's request logs.
+//! `Authorization: Bearer aspk_…`, a kungfu server takes `X-API-Key`. A
+//! credential is stored on the profile it was issued for, together with the
+//! origin (`scheme://host:port`) it was issued by, and is only ever attached to
+//! a request when the profile's URL still has that origin. Re-adding a profile
+//! replaces its credential; a hand-edited URL simply stops it being sent. A
+//! marketplace token therefore cannot reach an internal host, and a stored
+//! production token cannot follow a profile that was re-pointed elsewhere.
 
 use std::collections::BTreeMap;
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::signing::PublishedKey;
+use crate::transport;
+
 /// The built-in cloud profile name.
 pub const CLOUD: &str = "cloud";
+
+/// How long a probe (capabilities) or a fetched signing-key set is believed.
+///
+/// An hour: long enough that a session of commands pays one round trip, short
+/// enough that upgrading a server or rotating a key is noticed without anyone
+/// having to know a cache exists.
+pub const CACHE_TTL_SECS: u64 = 3600;
 
 /// What kind of server a core is, which decides how to authenticate and which
 /// paths to use.
@@ -50,12 +63,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The capabilities a core of this kind has when it is too old to answer
-    /// `/v1/capabilities`.
-    ///
-    /// A CLI that only worked against servers upgraded in lockstep with it would
-    /// be useless the day it shipped, so an unknown-but-identifiable server gets
-    /// the capability set its kind is known to have.
     /// What to tell someone whose credential this kind of core refused.
     pub fn unauthorized_hint(self) -> &'static str {
         match self {
@@ -67,6 +74,19 @@ impl Kind {
         }
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::AgentSkillsPro => "agentskillspro",
+            Kind::Kungfu => "kungfu",
+        }
+    }
+
+    /// The capabilities a core of this kind has when it is too old to answer
+    /// `/v1/capabilities`.
+    ///
+    /// A CLI that only worked against servers upgraded in lockstep with it would
+    /// be useless the day it shipped, so an unknown-but-identifiable server gets
+    /// the capability set its kind is known to have.
     fn assumed(self) -> Vec<Capability> {
         use Capability::*;
         match self {
@@ -93,6 +113,17 @@ pub enum Capability {
 }
 
 impl Capability {
+    pub fn name(self) -> &'static str {
+        match self {
+            Capability::Search => "search",
+            Capability::Install => "install",
+            Capability::Publish => "publish",
+            Capability::Purchase => "purchase",
+            Capability::Rate => "rate",
+            Capability::Execute => "execute",
+        }
+    }
+
     /// What to tell someone whose core cannot do this.
     ///
     /// Naming the fix matters more than naming the failure: "unsupported" leaves
@@ -117,14 +148,18 @@ pub struct Core {
     #[serde(default)]
     pub kind: Kind,
     /// `aspk_` machine key, for an AgentSkillsPro core.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     /// `X-API-Key` value, for a kungfu core.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    /// The origin the credential above was issued by. It is sent only while
+    /// `url` has this origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_origin: Option<String>,
     /// Workspace this core's credential acts in. Cached for offline `whoami`;
     /// the server is always the authority.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
     /// Capabilities as last probed, and when. Cached so every command does not
     /// pay a round trip before doing its actual work.
@@ -133,41 +168,92 @@ pub struct Core {
     /// Unix seconds of the last successful probe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probed_at: Option<u64>,
+    /// Bundle-signing keys the core published, as last fetched. `Some(vec![])`
+    /// means "this core does not sign".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_keys: Option<Vec<PublishedKey>>,
+    /// Unix seconds of the last key fetch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys_fetched_at: Option<u64>,
 }
 
 impl Core {
     /// The default cloud core, used when nothing has been configured.
     pub fn cloud() -> Self {
+        Self::at(crate::config::api_url(), Kind::AgentSkillsPro)
+    }
+
+    /// A core at `url` with no credential and nothing cached.
+    pub fn at(url: String, kind: Kind) -> Self {
         Self {
-            url: crate::config::api_url(),
-            kind: Kind::AgentSkillsPro,
+            url,
+            kind,
             token: None,
             api_key: None,
+            credential_origin: None,
             workspace_id: None,
             capabilities: Vec::new(),
             probed_at: None,
+            signing_keys: None,
+            keys_fetched_at: None,
         }
     }
 
+    pub fn origin(&self) -> Option<String> {
+        transport::origin(&self.url)
+    }
+
+    /// Store an `aspk_` token, bound to this core's current origin.
+    pub fn set_token(&mut self, token: String, workspace_id: Option<String>) {
+        self.token = Some(token);
+        self.api_key = None;
+        self.workspace_id = workspace_id;
+        self.credential_origin = self.origin();
+    }
+
+    /// Store a kungfu API key, bound to this core's current origin.
+    pub fn set_api_key(&mut self, key: String) {
+        self.api_key = Some(key);
+        self.token = None;
+        self.credential_origin = self.origin();
+    }
+
+    pub fn clear_credentials(&mut self) {
+        self.token = None;
+        self.api_key = None;
+        self.workspace_id = None;
+        self.credential_origin = None;
+    }
+
+    /// Whether the stored credential was issued by the origin `url` names now.
+    fn credential_bound_here(&self) -> bool {
+        self.credential_origin.is_some() && self.credential_origin == self.origin()
+    }
+
+    /// The credential stored but not sent because the URL moved, if any.
+    pub fn has_stale_credential(&self) -> bool {
+        (self.token.is_some() || self.api_key.is_some()) && !self.credential_bound_here()
+    }
+
     /// Whether the cached probe is still worth believing.
-    ///
-    /// An hour: long enough that a session of commands pays one round trip,
-    /// short enough that upgrading a server is noticed without anyone having to
-    /// know a cache exists.
-    fn probe_is_fresh(&self) -> bool {
-        const TTL_SECS: u64 = 3600;
-        match self.probed_at {
-            Some(t) => now_secs().saturating_sub(t) < TTL_SECS,
-            None => false,
-        }
+    pub fn probe_is_fresh(&self) -> bool {
+        !self.capabilities.is_empty() && fresh(self.probed_at)
+    }
+
+    /// Whether the cached signing keys are still worth believing.
+    pub fn keys_are_fresh(&self) -> bool {
+        self.signing_keys.is_some() && fresh(self.keys_fetched_at)
     }
 
     /// Apply this core's credential to a request.
     ///
     /// The single place a credential meets a request, so "a cloud token can
-    /// never go to an on-prem host" is enforced by construction rather than by
-    /// remembering.
+    /// never go to an on-prem host" and "a token only goes to the origin that
+    /// issued it" are enforced by construction rather than by remembering.
     pub fn authorize(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if !self.credential_bound_here() {
+            return req;
+        }
         match self.kind {
             Kind::AgentSkillsPro => match &self.token {
                 Some(t) => req.bearer_auth(t),
@@ -181,10 +267,11 @@ impl Core {
     }
 
     pub fn is_authenticated(&self) -> bool {
-        match self.kind {
-            Kind::AgentSkillsPro => self.token.is_some(),
-            Kind::Kungfu => self.api_key.is_some(),
-        }
+        self.credential_bound_here()
+            && match self.kind {
+                Kind::AgentSkillsPro => self.token.is_some(),
+                Kind::Kungfu => self.api_key.is_some(),
+            }
     }
 
     pub fn supports(&self, cap: Capability) -> bool {
@@ -200,8 +287,15 @@ impl Core {
     }
 }
 
+fn fresh(at: Option<u64>) -> bool {
+    match at {
+        Some(t) => now_secs().saturating_sub(t) < CACHE_TTL_SECS,
+        None => false,
+    }
+}
+
 /// All configured cores, plus which one is selected.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Cores {
     /// Profile name currently in use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -219,6 +313,7 @@ impl Cores {
                 .profiles
                 .get(name)
                 .cloned()
+                .or_else(|| (name == CLOUD).then(Core::cloud))
                 .with_context(|| format!("no core called `{name}` — see `asp core list`"))?;
             return Ok((name.to_string(), core));
         }
@@ -245,8 +340,6 @@ impl Cores {
 struct CapabilitiesResponse {
     #[serde(default)]
     core: Option<String>,
-    #[serde(default)]
-    version: Option<String>,
     /// Unknown values are skipped rather than failing the whole probe, so a
     /// newer server does not break an older CLI.
     #[serde(default, deserialize_with = "lenient_capabilities")]
@@ -274,14 +367,17 @@ struct KungfuHealth {
     version: String,
 }
 
-/// Ask a core what it can do, using the cache when it is fresh.
+/// Ask a core what it can do. With `force`, always contacts it (`doctor`'s
+/// health check); otherwise a fresh cache is returned as is.
 ///
+/// `http` must be the no-redirect API client: a probe is a request to a core.
 /// Returns the core with `capabilities` and `probed_at` filled in. Callers
 /// persist it if they want the cache to survive.
-pub async fn probe(http: &reqwest::Client, mut core: Core) -> Result<Core> {
-    if core.probe_is_fresh() && !core.capabilities.is_empty() {
+pub async fn probe(http: &reqwest::Client, mut core: Core, force: bool) -> Result<Core> {
+    if !force && core.probe_is_fresh() {
         return Ok(core);
     }
+    transport::check_url(&core.url, "core URL")?;
 
     let res = http
         .get(format!("{}/v1/capabilities", core.url))
@@ -297,7 +393,6 @@ pub async fn probe(http: &reqwest::Client, mut core: Core) -> Result<Core> {
                         _ => Kind::AgentSkillsPro,
                     };
                 }
-                let _ = body.version;
                 if !body.capabilities.is_empty() {
                     core.capabilities = body.capabilities;
                     core.probed_at = Some(now_secs());
@@ -323,16 +418,21 @@ pub async fn probe(http: &reqwest::Client, mut core: Core) -> Result<Core> {
             core.probed_at = Some(now_secs());
             Ok(core)
         }
+        Ok(res) if res.status().is_redirection() => bail!(
+            "{} answered with a redirect, which asp does not follow when talking to a \
+             core — use the final URL (https://…) instead",
+            core.url
+        ),
         Ok(res) => bail!(
             "{} answered {} — is that an AgentSkillsPro or kungfu server?",
             core.url,
             res.status()
         ),
-        Err(e) => bail!("cannot reach {}: {e}", core.url),
+        Err(e) => bail!("cannot reach {}: {}", core.url, e.without_url()),
     }
 }
 
-fn now_secs() -> u64 {
+pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -343,19 +443,17 @@ fn now_secs() -> u64 {
 mod tests {
     use super::*;
 
+    fn with_token(url: &str, kind: Kind) -> Core {
+        let mut c = Core::at(url.into(), kind);
+        c.set_token("aspk_secret".into(), None);
+        c
+    }
+
     #[test]
     fn a_cloud_token_is_never_sent_to_a_kungfu_core() {
         // The mistake this guards against is silent: it would put a live
         // marketplace credential into somebody else's on-prem request log.
-        let core = Core {
-            url: "http://internal".into(),
-            kind: Kind::Kungfu,
-            token: Some("aspk_secret".into()),
-            api_key: None,
-            workspace_id: None,
-            capabilities: vec![],
-            probed_at: None,
-        };
+        let core = with_token("http://internal", Kind::Kungfu);
         let client = reqwest::Client::new();
         let req = core
             .authorize(client.get("http://internal/v1/skills"))
@@ -367,15 +465,11 @@ mod tests {
 
     #[test]
     fn a_kungfu_key_is_never_sent_to_the_cloud() {
-        let core = Core {
-            url: "https://api.agentskillspro.com".into(),
-            kind: Kind::AgentSkillsPro,
-            token: None,
-            api_key: Some("kungfu_secret".into()),
-            workspace_id: None,
-            capabilities: vec![],
-            probed_at: None,
-        };
+        let mut core = Core::at(
+            "https://api.agentskillspro.com".into(),
+            Kind::AgentSkillsPro,
+        );
+        core.set_api_key("kungfu_secret".into());
         let client = reqwest::Client::new();
         let req = core
             .authorize(client.get("https://api.agentskillspro.com/v1/skills"))
@@ -389,20 +483,28 @@ mod tests {
     fn each_kind_sends_its_own_credential() {
         let client = reqwest::Client::new();
 
-        let cloud = Core {
-            token: Some("aspk_t".into()),
-            ..Core::cloud()
-        };
-        let req = cloud.authorize(client.get("http://x")).build().unwrap();
-        assert_eq!(req.headers()["authorization"], "Bearer aspk_t");
+        let cloud = with_token("https://x", Kind::AgentSkillsPro);
+        let req = cloud.authorize(client.get("https://x")).build().unwrap();
+        assert_eq!(req.headers()["authorization"], "Bearer aspk_secret");
 
-        let kf = Core {
-            kind: Kind::Kungfu,
-            api_key: Some("k".into()),
-            ..Core::cloud()
-        };
-        let req = kf.authorize(client.get("http://x")).build().unwrap();
+        let mut kf = Core::at("https://x".into(), Kind::Kungfu);
+        kf.set_api_key("k".into());
+        let req = kf.authorize(client.get("https://x")).build().unwrap();
         assert_eq!(req.headers()["x-api-key"], "k");
+    }
+
+    #[test]
+    fn a_credential_does_not_follow_a_repointed_url() {
+        let mut core = with_token("https://api.agentskillspro.com", Kind::AgentSkillsPro);
+        assert!(core.is_authenticated());
+        core.url = "https://evil.example".into();
+        assert!(!core.is_authenticated());
+        assert!(core.has_stale_credential());
+        let req = core
+            .authorize(reqwest::Client::new().get("https://evil.example"))
+            .build()
+            .unwrap();
+        assert!(req.headers().get("authorization").is_none());
     }
 
     #[test]
@@ -430,10 +532,7 @@ mod tests {
         let mut profiles = BTreeMap::new();
         profiles.insert(
             "work".to_string(),
-            Core {
-                url: "http://work".into(),
-                ..Core::cloud()
-            },
+            Core::at("http://work".into(), Kind::Kungfu),
         );
         let cores = Cores {
             current: Some(CLOUD.into()),
@@ -464,6 +563,8 @@ mod tests {
         assert!(!core.probe_is_fresh());
         core.probed_at = Some(now_secs());
         assert!(core.probe_is_fresh());
+        core.capabilities.clear();
+        assert!(!core.probe_is_fresh(), "an empty probe is never fresh");
     }
 
     #[test]

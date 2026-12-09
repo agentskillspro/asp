@@ -135,101 +135,43 @@ pub fn scan(dir: &Path) -> Vec<String> {
             found.insert(format!("skill:{s}"));
         }
     }
-    walk(dir, &mut found);
+    let mut budget = crate::manifest::MAX_FILES;
+    walk(dir, &mut found, &mut budget);
 
     found.into_iter().collect()
 }
 
-/// Skills named in the frontmatter's `dependencies:` list.
-///
-/// Three shapes are accepted, because all three exist in the wild:
-///
-/// ```yaml
-/// dependencies: [contract-review, redline]     # inline
-/// dependencies:
-///   - contract-review                          # bare list — what people write
-///   - name: contract-review                    # mapping — what kungfu requires
-///     version: "^1.0"
-/// ```
-///
-/// The mapping form is the one to prefer when publishing anywhere a kungfu
-/// server will load the skill: kungfu deserialises this field into a struct with
-/// `name`/`version`/`optional`, and refuses to load a skill whose entries are
-/// bare strings. Accepting only the bare form here would have quietly encouraged
-/// authors to write something kungfu rejects.
+/// Skills named in the frontmatter's `dependencies:` list, read through the
+/// shared frontmatter model — inline lists, block lists and kungfu's
+/// `- name: x` mappings alike. A malformed list declares nothing here;
+/// `verify` is what reports it.
 fn declared_skills(body: &str) -> Vec<String> {
-    let Some(rest) = body.strip_prefix("---") else {
-        return Vec::new();
-    };
-    let Some(end) = rest.find("\n---") else {
-        return Vec::new();
-    };
-    let fm = &rest[..end];
-
-    let mut lines = fm.lines();
-    let Some(head) = lines.find(|l| l.trim_start().starts_with("dependencies:")) else {
-        return Vec::new();
-    };
-    let inline = head.split_once(':').map(|x| x.1.trim()).unwrap_or("");
-
-    if inline.starts_with('[') {
-        return inline
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .split(',')
-            .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-    }
-
-    let indent = head.len() - head.trim_start().len();
-    let mut out = Vec::new();
-    for line in lines {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let this = line.len() - line.trim_start().len();
-        if this <= indent {
-            break; // back to sibling keys
-        }
-        let item = line.trim().trim_start_matches('-').trim();
-        if item.is_empty() {
-            continue;
-        }
-        // A mapping entry: take `name:` and ignore the sibling keys that follow
-        // it (`version:`, `optional:`), which describe the dependency rather
-        // than naming another one.
-        if let Some((key, value)) = item.split_once(':') {
-            if key.trim() == "name" {
-                out.push(
-                    value
-                        .trim()
-                        .trim_matches('"')
-                        .trim_matches('\'')
-                        .to_string(),
-                );
-            }
-            continue;
-        }
-        out.push(item.trim_matches('"').trim_matches('\'').to_string());
-    }
-    out
+    crate::frontmatter::parse(body)
+        .map(|doc| doc.dependencies.iter().map(|s| s.to_string()).collect())
+        .unwrap_or_default()
 }
 
-fn walk(dir: &Path, found: &mut BTreeSet<String>) {
+/// Read scripts under `dir`. Never follows a symlink, skips hidden entries,
+/// and stops after `budget` files.
+fn walk(dir: &Path, found: &mut BTreeSet<String>, budget: &mut usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') {
+        let Ok(ft) = entry.file_type() else { continue };
+        if name.starts_with('.') || ft.is_symlink() {
             continue;
         }
-        if path.is_dir() {
-            walk(&path, found);
+        if ft.is_dir() {
+            walk(&path, found, budget);
             continue;
         }
+        if !ft.is_file() || *budget == 0 {
+            continue;
+        }
+        *budget -= 1;
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue; // binary, or unreadable — nothing to parse either way
         };
@@ -360,25 +302,22 @@ mod tests {
     }
 
     #[test]
-    fn declared_skill_dependencies_are_read_in_both_yaml_shapes() {
+    fn declared_skill_dependencies_are_read_in_every_yaml_shape() {
         let inline = "---\nname: x\ndependencies: [contract-review, redline]\n---\nbody";
         assert_eq!(declared_skills(inline), vec!["contract-review", "redline"]);
 
         let block =
-            "---\nname: x\ndependencies:\n  - contract-review\n  - redline\nversion: 1\n---\nbody";
+            "---\nname: x\ndependencies:\n  - contract-review\n  - redline\nversion: \"1\"\n---\nbody";
         assert_eq!(declared_skills(block), vec!["contract-review", "redline"]);
 
-        // The mapping form kungfu actually requires. Reading only bare strings
-        // would report no dependencies for every skill written the way kungfu
-        // will accept.
+        // The mapping form kungfu actually requires.
         let mapping = "---\nname: x\ndependencies:\n  - name: contract-review\n    version: \"^1.0\"\n  - name: redline\n    optional: true\n---\nbody";
         assert_eq!(declared_skills(mapping), vec!["contract-review", "redline"]);
 
-        // Must stop at the next key rather than swallowing it.
-        assert!(!declared_skills(block).contains(&"version: 1".to_string()));
-
         assert!(declared_skills("no frontmatter").is_empty());
         assert!(declared_skills("---\nname: x\n---\nbody").is_empty());
+        // A traversal attempt is not a dependency.
+        assert!(declared_skills("---\nname: x\ndependencies: [../../etc]\n---\n").is_empty());
     }
 
     #[test]

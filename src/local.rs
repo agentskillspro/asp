@@ -1,16 +1,22 @@
-//! Commands that need no backend at all: `new`, `scan`, `package`, `doctor`.
+//! Authoring commands: `new`, `scan`, `package`, `test`, and `doctor`.
 //!
-//! These work offline and on a laptop with no account. That is deliberate — the
-//! first thing someone does with a skill is write one and check it, and needing
-//! to sign in to do that is a reason not to start.
+//! `new`, `scan` and `package` work offline and on a laptop with no account.
+//! That is deliberate — the first thing someone does with a skill is write one
+//! and check it, and needing to sign in to do that is a reason not to start.
+//! `test` is offline too unless `--input` asks to run the skill on a core;
+//! `doctor` contacts the selected core by design.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
-use crate::api::Client;
+use crate::api::{ApiError, Client};
+use crate::checks::{self, PLACEHOLDER};
+use crate::hint;
 use crate::scan::{self, SecurityStatus};
 use crate::skills_dir;
+use crate::slug::{self, SkillSlug};
+use crate::{bundle, config, exec, frontmatter, manifest};
 
 /// Exit code when a scan finds something critical.
 ///
@@ -24,43 +30,34 @@ pub const EXIT_SCAN_CRITICAL: i32 = 4;
 /// on to decide whether a skill applies — and a vague one is the single most
 /// common reason a published skill does nothing at all.
 pub fn new(name: &str, output: Option<&Path>) -> Result<()> {
-    let slug = slugify(name);
-    if slug.is_empty() {
-        bail!("`{name}` has no characters usable in a skill name");
+    let title = name.trim();
+    if title.chars().any(char::is_control) {
+        bail!("a skill name cannot contain control characters or line breaks");
     }
-    let dir = output.unwrap_or(Path::new(".")).join(&slug);
+    let slug = slug::slug_for_name(title)?;
+    let dir = output.unwrap_or(Path::new(".")).join(slug.as_str());
 
     if dir.exists() {
         bail!("{} already exists", dir.display());
     }
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
 
-    let title = name.trim();
+    let description = format!(
+        "{PLACEHOLDER} Describe exactly when this skill applies, in one or two sentences, \
+         using the words someone would actually use when they need it. This is what the \
+         model matches on — a vague description means the skill never fires."
+    );
+    let body = format!(
+        "# {title}\n\n\
+         Describe what to do when this skill applies.\n\n\
+         ## Steps\n\n\
+         1. …\n\n\
+         ## Output\n\n\
+         Describe the shape of a good answer."
+    );
     std::fs::write(
         dir.join("SKILL.md"),
-        format!(
-            "---\n\
-             name: {title}\n\
-             description: >-\n  \
-             REPLACE ME. Describe exactly when this skill applies, in one or two\n  \
-             sentences, using the words someone would actually use when they need\n  \
-             it. This is what the model matches on — a vague description means the\n  \
-             skill never fires.\n\
-             version: 0.1.0\n\
-             ---\n\
-             \n\
-             # {title}\n\
-             \n\
-             Describe what to do when this skill applies.\n\
-             \n\
-             ## Steps\n\
-             \n\
-             1. …\n\
-             \n\
-             ## Output\n\
-             \n\
-             Describe the shape of a good answer.\n"
-        ),
+        frontmatter::render(title, Some(&description), Some("0.1.0"), &body),
     )
     .context("write SKILL.md")?;
 
@@ -75,23 +72,24 @@ pub fn new(name: &str, output: Option<&Path>) -> Result<()> {
 
 /// Resolve a skill argument that may be a path OR the slug of an installed skill.
 ///
-/// `install`, `show`, `deps`, `pin` and `uninstall` all take a slug, while `scan`,
-/// `test` and `package` take a directory — so the obvious next command after
-/// installing something, `scan <slug>`, failed with "does not exist" and no hint
-/// that the skill was sitting in ~/.claude/skills all along. A path always wins,
-/// so a directory that happens to share a name with an installed skill still
-/// behaves as a path.
+/// `scan`, `test` and `package` take a directory, but the obvious next command
+/// after installing something is `scan <slug>`. A path always wins, so a
+/// directory that happens to share a name with an installed skill still
+/// behaves as a path; a bare name is only looked up as a slug when it is a
+/// valid one.
 fn resolve_skill_arg(path: &Path) -> Result<PathBuf> {
     if path.exists() {
         return Ok(path.to_path_buf());
     }
     // Only a bare name can be a slug; anything with a separator was meant as a path.
-    let bare = path.components().count() == 1;
-    if bare {
+    if let Some(slug) = path
+        .to_str()
+        .filter(|_| path.components().count() == 1)
+        .and_then(|s| SkillSlug::parse(s).ok())
+    {
         if let Ok(root) = skills_dir::resolve(None) {
-            let installed = root.join(path);
-            if installed.join("SKILL.md").is_file() {
-                return Ok(installed);
+            if skills_dir::installed(&root, &slug).is_some() {
+                return Ok(root.join(slug.as_str()));
             }
         }
     }
@@ -102,6 +100,9 @@ fn resolve_skill_arg(path: &Path) -> Result<PathBuf> {
 }
 
 /// Security-scan a skill directory, or an installed skill by name.
+///
+/// Exit codes: 0 clean or warnings only; 4 critical findings; 1 when the scan
+/// is incomplete (a file could not be read) or the path is not a skill.
 pub fn scan(path: &Path, verbose: bool, json: bool) -> Result<i32> {
     let path = &resolve_skill_arg(path)?;
     let result = scan::scan_skill(path)?;
@@ -117,39 +118,34 @@ pub fn scan(path: &Path, verbose: bool, json: bool) -> Result<i32> {
     // then it catches nothing.
     Ok(match result.overall_status {
         SecurityStatus::Critical => EXIT_SCAN_CRITICAL,
+        SecurityStatus::Incomplete => 1,
         _ => 0,
     })
 }
 
-/// Build the `.tar.zst` a skill is distributed as.
-///
-/// Shared by `package` (writes it to disk) and `publish` (uploads it), so what
-/// an author inspects locally is byte-for-byte what the marketplace serves.
-///
-/// Contents sit at the archive root, not under a directory named after the
-/// skill: `install` unpacks into a directory it has already chosen, and a nested
-/// one would give `~/.claude/skills/<slug>/<slug>/SKILL.md`, which Claude Code
-/// would not load.
-pub fn build_bundle(path: &Path) -> Result<Vec<u8>> {
-    let mut tar = Vec::new();
-    {
-        let mut builder = tar::Builder::new(&mut tar);
-        builder
-            .append_dir_all(".", path)
-            .context("add skill files to the archive")?;
-        builder.finish().context("finish the archive")?;
-    }
-    zstd::stream::encode_all(&tar[..], 19).context("compress")
-}
+/// Package a skill into the `.tar.zst` the marketplace serves, or with `list`
+/// only show what would go into it.
+pub fn package(path: &Path, output: Option<&Path>, list: bool) -> Result<()> {
+    let m = manifest::collect(path)?;
 
-/// Package a skill into the `.tar.zst` the marketplace serves.
-pub fn package(path: &Path, output: Option<&Path>) -> Result<()> {
-    let skill_md = path.join("SKILL.md");
-    if !skill_md.is_file() {
-        bail!(
-            "no SKILL.md in {} — is that a skill directory?",
+    if list {
+        println!(
+            "{} files, {} bytes would be packaged from {}:",
+            m.files.len(),
+            m.total_bytes,
             path.display()
         );
+        for e in &m.files {
+            println!("  {:>10}  {}", e.size, e.rel);
+        }
+        if !m.excluded.is_empty() {
+            println!();
+            println!("Left out (hidden files, build output, archives):");
+            for x in &m.excluded {
+                println!("  {x}");
+            }
+        }
+        return Ok(());
     }
 
     let name = path
@@ -161,10 +157,21 @@ pub fn package(path: &Path, output: Option<&Path>) -> Result<()> {
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from(format!("{name}.tar.zst")));
 
-    let compressed = build_bundle(path)?;
+    let compressed = bundle::build(&m)?;
     std::fs::write(&out, &compressed).with_context(|| format!("write {}", out.display()))?;
 
-    println!("Wrote {} ({} bytes)", out.display(), compressed.len());
+    println!(
+        "Wrote {} ({} bytes, {} files)",
+        out.display(),
+        compressed.len(),
+        m.files.len()
+    );
+    if !m.excluded.is_empty() {
+        println!(
+            "Left out {} hidden/build/archive entries; see `asp package --list`.",
+            m.excluded.len()
+        );
+    }
     Ok(())
 }
 
@@ -173,42 +180,70 @@ pub fn package(path: &Path, output: Option<&Path>) -> Result<()> {
 /// The command to run before asking anyone for help: it distinguishes "the
 /// server is down", "I am pointed at the wrong core" and "my skills are
 /// installing somewhere Claude Code does not read", which otherwise all present
-/// as "it doesn't work".
-pub async fn doctor(core: Option<&str>, json: bool) -> Result<()> {
-    let skills = skills_dir::resolve(None).ok();
+/// as "it doesn't work". Always contacts the core (no cached answer), and exits
+/// 1 when anything it checked is unhealthy.
+pub async fn doctor(core: Option<&str>, json: bool) -> Result<i32> {
+    let mut problems: Vec<String> = Vec::new();
+
+    let skills = match skills_dir::resolve(None) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            problems.push(format!("{e:#}"));
+            None
+        }
+    };
     let installed = skills
         .as_ref()
         .filter(|d| d.is_dir())
-        .map(|d| {
-            std::fs::read_dir(d)
-                .map(|rd| {
-                    rd.filter_map(|e| e.ok())
-                        .filter(|e| e.path().is_dir())
-                        .count()
-                })
-                .unwrap_or(0)
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                .filter(|e| e.path().is_dir())
+                .count()
         })
         .unwrap_or(0);
 
+    let config_path = config::path().ok();
     let mut core_name = String::from("(none)");
     let mut core_url = String::new();
     let mut reachable = false;
     let mut caps: Vec<String> = Vec::new();
     let mut signed_in = false;
 
-    if let Ok(mut client) = Client::resolve(core) {
-        core_name = client.core_name().to_string();
-        core_url = client.core_url().to_string();
-        signed_in = client.is_authenticated();
-        // Probing doubles as the reachability check.
-        reachable = client.probe().await.is_ok();
-        caps = client.capability_names();
+    match config::load().and_then(|cfg| cfg.cores().resolve(core)) {
+        Err(e) => problems.push(format!("{e:#}")),
+        Ok((name, c)) => {
+            core_name.clone_from(&name);
+            core_url.clone_from(&c.url);
+            if c.has_stale_credential() {
+                problems.push(format!(
+                    "core `{name}`'s stored credential was issued for a different URL and \
+                     is not being sent"
+                ));
+            }
+            match Client::for_core(&name, c) {
+                Err(e) => problems.push(format!("{e:#}")),
+                Ok(mut client) => {
+                    signed_in = client.is_authenticated();
+                    match client.probe(true).await {
+                        Ok(()) => reachable = true,
+                        Err(e) => problems.push(format!("{e:#}")),
+                    }
+                    caps = client.capability_names();
+                }
+            }
+        }
     }
+    let healthy = problems.is_empty();
 
     if json {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
+                "healthy": healthy,
+                "problems": problems,
+                "config": config_path,
                 "skills_dir": skills,
                 "installed": installed,
                 "core": { "name": core_name, "url": core_url,
@@ -217,7 +252,7 @@ pub async fn doctor(core: Option<&str>, json: bool) -> Result<()> {
                 "version": env!("CARGO_PKG_VERSION"),
             }))?
         );
-        return Ok(());
+        return Ok(i32::from(!healthy));
     }
 
     println!("asp {}", env!("CARGO_PKG_VERSION"));
@@ -225,6 +260,9 @@ pub async fn doctor(core: Option<&str>, json: bool) -> Result<()> {
     match &skills {
         Some(d) => println!("skills dir   {}  ({installed} installed)", d.display()),
         None => println!("skills dir   could not be resolved — set CLAUDE_SKILLS_DIR"),
+    }
+    if let Some(p) = &config_path {
+        println!("config       {}", p.display());
     }
     println!("core         {core_name}  {core_url}");
     println!(
@@ -239,55 +277,99 @@ pub async fn doctor(core: Option<&str>, json: bool) -> Result<()> {
     if !caps.is_empty() {
         println!("supports     {}", caps.join(", "));
     }
-    Ok(())
-}
-
-fn slugify(name: &str) -> String {
-    let mut out = String::new();
-    let mut dash = true;
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-            dash = false;
-        } else if !dash {
-            out.push('-');
-            dash = true;
+    if !healthy {
+        println!();
+        println!("problems");
+        for p in &problems {
+            println!("  - {p}");
         }
     }
-    out.trim_matches('-').to_string()
+    Ok(i32::from(!healthy))
 }
 
-/// Show what the model will see, and optionally run the skill.
+/// Show what the model will see, and optionally run the skill on a core.
 ///
-/// kungfu's `test` runs WASM snapshot fixtures. This is not that, and does not
-/// pretend to be: Agent Skills are prose, and what decides whether one works is
-/// whether the model picks it up and what it reads when it does. So `test`
-/// renders exactly that — the `name` and `description` the model matches on,
-/// then the instructions — and flags the structural problems that stop a skill
-/// firing at all.
+/// Agent Skills are prose, and what decides whether one works is whether the
+/// model picks it up and what it reads when it does. So `test` renders exactly
+/// that — the `name` and `description` the model matches on, then the
+/// instructions — and flags the structural problems that stop a skill firing.
 ///
-/// With `--input` and a core that executes, it also runs the thing.
+/// With `--input` it also runs the skill on a core that executes. That runs
+/// **the core's copy**, published under the slug this SKILL.md's `name`
+/// produces — not the files on disk — and says so; a version mismatch between
+/// the two is reported.
 pub async fn test(core: Option<&str>, path: &Path, input: Option<&str>, json: bool) -> Result<i32> {
     let path = &resolve_skill_arg(path)?;
-    let skill_md = path.join("SKILL.md");
-    if !skill_md.is_file() {
-        bail!(
-            "no SKILL.md in {} — is that a skill directory?",
-            path.display()
-        );
-    }
-    let body = std::fs::read_to_string(&skill_md)
-        .with_context(|| format!("read {}", skill_md.display()))?;
-
-    let (frontmatter, instructions) = split_skill(&body);
-    let name = fm_field(&frontmatter, "name").unwrap_or_default();
-    let description = fm_field(&frontmatter, "description").unwrap_or_default();
-
-    let structural = crate::publish::problems(path).unwrap_or_default();
-    let structural_ok = structural.is_empty();
-    let scan_result = crate::scan::scan_skill(path)?;
-    let critical = matches!(scan_result.overall_status, SecurityStatus::Critical);
+    let checked = checks::check(path);
+    let Some(doc) = checked.doc.as_ref() else {
+        bail!("{}", checked.problems.join("\n"));
+    };
+    let name = doc.name.clone().unwrap_or_default();
+    let description = doc.description.clone().unwrap_or_default();
+    let structural_ok = checked.problems.is_empty();
+    let scan_status = scan::scan_skill(path).ok().map(|r| r.overall_status);
     let deps = crate::depscan::scan(path);
+
+    // Execution first, so the one JSON document can carry its result.
+    let execution = match input {
+        None => None,
+        Some(raw) => {
+            let arguments = exec::arguments(Some(raw), None)?;
+            let slug = slug::slug_for_name(&name)?;
+            let client = exec::executing_client(core).await?;
+            let server_version = match client.skill(&slug).await {
+                Ok(s) => s.version,
+                Err(ApiError::NotFound(_)) => bail!(
+                    "`{slug}` is not on `{}`. `test --input` runs the core's copy of a skill, \
+                     not the files in {}; publish it first:\n\n    {} publish {}",
+                    client.core_name(),
+                    path.display(),
+                    hint::asp(core),
+                    path.display()
+                ),
+                Err(e) => return Err(e.into()),
+            };
+            let local_version = doc.version.clone().unwrap_or_default();
+            let mismatch = !local_version.is_empty()
+                && !server_version.is_empty()
+                && local_version != server_version;
+            if mismatch {
+                eprintln!(
+                    "warning: `{}` has `{slug}` {server_version}; {} says {local_version}. \
+                     The core's copy is what runs.",
+                    client.core_name(),
+                    path.display()
+                );
+            }
+            let progress = format!(
+                "Running `{slug}` on `{}` (the core's copy, not the local files)…",
+                client.core_name()
+            );
+            if json {
+                eprintln!("{progress}");
+            }
+            let result = client.execute(&slug, arguments).await?;
+            Some((
+                progress,
+                serde_json::json!({
+                    "core": client.core_name(),
+                    "skill": slug.as_str(),
+                    "server_version": server_version,
+                    "version_matches_local": !mismatch,
+                    "exit_code": exec::exit_code(&result),
+                    "result": result,
+                }),
+            ))
+        }
+    };
+
+    // A skill that cannot fire is a failure; a scan finding is reported by
+    // `scan`'s own exit code, not conflated into this one.
+    let code = match &execution {
+        _ if !structural_ok => 1,
+        Some((_, e)) => e["exit_code"].as_i64().unwrap_or(1) as i32,
+        None => 0,
+    };
 
     if json {
         println!(
@@ -296,85 +378,56 @@ pub async fn test(core: Option<&str>, path: &Path, input: Option<&str>, json: bo
                 "path": path,
                 "name": name,
                 "description": description,
-                "instruction_bytes": instructions.len(),
+                "instruction_bytes": doc.body.len(),
                 "structurally_ok": structural_ok,
-                "problems": structural,
-                "scan": scan_result.overall_status,
+                "problems": checked.problems,
+                "scan": scan_status,
                 "dependencies": deps,
+                "execution": execution.as_ref().map(|(_, e)| e),
             }))?
         );
+        return Ok(code);
+    }
+
+    println!("What the model sees when deciding whether to use this skill:");
+    println!();
+    println!("  name         {name}");
+    println!("  description  {description}");
+    println!();
+    if description.len() < 40 {
+        println!("  ^ that is short. This single line is the whole basis for the match —");
+        println!("    if it does not contain the words someone would use when they need");
+        println!("    this skill, it will not fire.");
+        println!();
+    }
+    println!("Then it reads {} bytes of instructions.", doc.body.len());
+    println!();
+    if structural_ok {
+        println!("  structural   ok");
     } else {
-        println!("What the model sees when deciding whether to use this skill:");
-        println!();
-        println!("  name         {name}");
-        println!("  description  {description}");
-        println!();
-        if description.len() < 40 {
-            println!("  ^ that is short. This single line is the whole basis for the match —");
-            println!("    if it does not contain the words someone would use when they need");
-            println!("    this skill, it will not fire.");
-            println!();
-        }
-        println!(
-            "Then it reads {} bytes of instructions.",
-            instructions.len()
-        );
-        println!();
-        if structural_ok {
-            println!("  structural   ok");
-        } else {
-            println!("  structural   {} problem(s)", structural.len());
-            for p in &structural {
-                println!("               - {p}");
-            }
-        }
-        println!(
-            "  security     {}",
-            if critical {
-                "CRITICAL — run `scan`"
-            } else {
-                "ok"
-            }
-        );
-        if !deps.is_empty() {
-            println!("  needs        {}", deps.join(", "));
+        println!("  structural   {} problem(s)", checked.problems.len());
+        for p in &checked.problems {
+            println!("               - {p}");
         }
     }
+    println!(
+        "  security     {}",
+        match scan_status {
+            Some(SecurityStatus::Critical) => "CRITICAL — run `asp scan`",
+            Some(SecurityStatus::Incomplete) | None => "not fully scanned — run `asp scan`",
+            Some(_) => "ok",
+        }
+    );
+    if !deps.is_empty() {
+        println!("  needs        {}", deps.join(", "));
+    }
 
-    if let Some(raw) = input {
+    if let Some((progress, e)) = &execution {
         println!();
-        println!("Running it…");
-        return crate::exec::run(core, &name, Some(raw), None, json).await;
+        println!("{progress}");
+        exec::print_result(&e["result"])?;
     }
-
-    // A skill that cannot fire is a failure; a scan finding is reported by
-    // `scan`'s own exit code, not conflated into this one.
-    Ok(i32::from(!structural_ok))
-}
-
-/// Split a SKILL.md into its frontmatter and the instructions beneath.
-pub(crate) fn split_skill(body: &str) -> (String, String) {
-    match body.strip_prefix("---").and_then(|rest| {
-        rest.find("\n---").map(|end| {
-            (
-                rest[..end].to_string(),
-                rest[end + 4..].trim_start().to_string(),
-            )
-        })
-    }) {
-        Some(pair) => pair,
-        None => (String::new(), body.to_string()),
-    }
-}
-
-/// Read a frontmatter value, folded block scalars included.
-///
-/// One implementation, in `publish`. There were three copies of this parser, and
-/// the differences between them were not deliberate: two handled `description: >-`
-/// and the third did not, which is how the literal string ">-" reached the
-/// marketplace as a skill's description.
-fn fm_field(fm: &str, key: &str) -> Option<String> {
-    crate::publish::block_value(fm, key)
+    Ok(code)
 }
 
 #[cfg(test)]
@@ -388,7 +441,22 @@ mod tests {
         let dir = tmp.path().join("contract-review");
         assert!(dir.join("SKILL.md").is_file());
         // The scaffold must not itself fail the checks we tell people to run.
-        assert!(crate::publish::verify(&dir, true).unwrap());
+        let c = checks::check(&dir);
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
+        let doc = c.doc.unwrap();
+        assert_eq!(doc.name.as_deref(), Some("Contract Review"));
+        assert!(doc.description.unwrap().starts_with(PLACEHOLDER));
+        assert_eq!(doc.version.as_deref(), Some("0.1.0"));
+    }
+
+    #[test]
+    fn new_serialises_a_hostile_title_safely() {
+        let tmp = tempfile::tempdir().unwrap();
+        new("Evil: title # with \"quotes\"", Some(tmp.path())).unwrap();
+        let dir = tmp.path().join("evil-title-with-quotes");
+        let doc = checks::check(&dir).doc.unwrap();
+        assert_eq!(doc.name.as_deref(), Some("Evil: title # with \"quotes\""));
+        assert!(new("two\nlines", Some(tmp.path())).is_err());
     }
 
     #[test]
@@ -405,25 +473,25 @@ mod tests {
         std::fs::create_dir_all(src.join("references")).unwrap();
         std::fs::write(src.join("SKILL.md"), "---\nname: X\n---\nbody").unwrap();
         std::fs::write(src.join("references/notes.md"), "notes").unwrap();
+        std::fs::write(src.join(".env"), "SECRET=1").unwrap();
 
         let out = tmp.path().join("mine.tar.zst");
-        package(&src, Some(&out)).unwrap();
+        package(&src, Some(&out), false).unwrap();
 
-        // Contents must sit at the archive root, or install would produce
-        // <slug>/<slug>/SKILL.md and Claude Code would not load it.
-        let bytes = std::fs::read(&out).unwrap();
-        let tar = zstd::stream::decode_all(&bytes[..]).unwrap();
-        let mut archive = tar::Archive::new(std::io::Cursor::new(tar));
-        let names: Vec<String> = archive
-            .entries()
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.path().unwrap().to_string_lossy().to_string())
-            .collect();
-        assert!(
-            names.iter().any(|n| n == "./SKILL.md" || n == "SKILL.md"),
-            "SKILL.md should be at the archive root, got: {names:?}"
+        // What install would actually produce from it: contents at the root
+        // (not <slug>/<slug>/SKILL.md), secrets left behind.
+        let unpacked = tmp.path().join("unpacked");
+        std::fs::create_dir(&unpacked).unwrap();
+        bundle::unpack(&std::fs::read(&out).unwrap(), &unpacked, &bundle::LIMITS).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(unpacked.join("SKILL.md")).unwrap(),
+            "---\nname: X\n---\nbody"
         );
+        assert_eq!(
+            std::fs::read_to_string(unpacked.join("references/notes.md")).unwrap(),
+            "notes"
+        );
+        assert!(!unpacked.join(".env").exists());
     }
 
     #[test]
@@ -456,11 +524,9 @@ mod tests {
     /// somewhere else, which is the wrong answer given confidently.
     #[test]
     fn a_path_that_exists_is_used_as_a_path() {
-        let dir = std::env::temp_dir().join(format!("asp-arg-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let got = resolve_skill_arg(&dir).unwrap();
-        assert_eq!(got, dir);
-        std::fs::remove_dir_all(&dir).ok();
+        let tmp = tempfile::tempdir().unwrap();
+        let got = resolve_skill_arg(tmp.path()).unwrap();
+        assert_eq!(got, tmp.path());
     }
 
     /// Anything with a separator was meant as a path, so it must not be reinterpreted
