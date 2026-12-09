@@ -25,7 +25,7 @@ anyhow    = "1"
 clap      = { version = "4", features = ["derive", "env"] }
 dirs      = "5"
 flate2    = "1"
-indicatif = "0.17"
+indicatif = "0.18"
 # rustls, not native TLS: one static binary that works the same on a bare Alpine
 # container and a corporate macOS laptop, with no OpenSSL to find at runtime.
 reqwest   = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
