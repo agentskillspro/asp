@@ -178,6 +178,40 @@ mod tests {
         );
     }
 
+    /// A signature made by ed25519-dalek 2.2 (what the API's `asp-sign` signs
+    /// with) from the seed `[42; 32]`. Bundles signed before a dependency bump
+    /// must keep verifying, and Ed25519 is deterministic, so signing the same
+    /// record today must give the same bytes.
+    #[test]
+    fn a_signature_from_the_published_signer_still_verifies() {
+        const PUBLIC: &str = "GX9rI+FshTLGq8g4+s1ep4m+DHaykgM0A5v6iz02jWE=";
+        const SIG: &str = "4iYhNX8aGIib7qmcjtt+/lF7RuuvJFtZ9aNg9WFzoVOLK+Qui44ek6aBlqPXY/Wtq508vpOMbDmdenBBAQoRAg==";
+        let sha = "ab".repeat(32);
+        let k = key(42);
+        assert_eq!(B64.encode(k.verifying_key().as_bytes()), PUBLIC);
+        assert_eq!(sign(&k, "contract-review", "1.4.0", &sha), SIG);
+        let keys = [PublishedKey {
+            key_id: "k42".into(),
+            alg: "ed25519".into(),
+            public_key: PUBLIC.into(),
+            status: "previous".into(),
+        }];
+        assert_eq!(
+            check(
+                &keys,
+                "contract-review",
+                "1.4.0",
+                &sha,
+                Some(SIG),
+                Some("k42")
+            )
+            .unwrap(),
+            Verdict::Signed {
+                key_id: "k42".into()
+            }
+        );
+    }
+
     #[test]
     fn signatures_are_bound_to_slug_version_and_digest() {
         let sha = "ab".repeat(32);
