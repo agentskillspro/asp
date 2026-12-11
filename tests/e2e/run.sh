@@ -142,7 +142,7 @@ if grep -Eq '^token = "aspk_' "$CONFIG" 2>/dev/null; then
 else
   record FAIL cloud "login stored an aspk_ key in agentskillspro/config.toml" "no aspk_ token in $CONFIG"
 fi
-check cloud "whoami --json" 0 --json '.principal == "api_key" and (.workspace_id | startswith("ws_"))' -- whoami --json
+check cloud "whoami --json" 0 --json '.signed_in == true and .core == "cloud" and .principal == "api_key" and (.workspace_id | startswith("ws_"))' -- whoami --json
 check cloud "list --purchased --json (empty)" 0 --json '.entitlements == []' -- list --purchased --json
 
 skill "$W/notes" "e2e-notes-$RUN_ID" "$DESC" 1.2.3

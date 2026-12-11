@@ -163,7 +163,14 @@ pub async fn whoami(core: Option<&str>, json: bool) -> Result<()> {
     let session = client.session().await?;
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&session)?);
+        // The same `signed_in` and `core` fields the signed-out answer has, so
+        // a script can test one field whichever way it went.
+        let mut out = session.clone();
+        if let Some(o) = out.as_object_mut() {
+            o.insert("signed_in".into(), true.into());
+            o.insert("core".into(), client.core_name().into());
+        }
+        println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
     }
 
