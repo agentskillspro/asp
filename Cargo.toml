@@ -54,7 +54,7 @@ tempfile  = "3"
 tokio     = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 toml      = "0.8"
 url       = "2"
-zstd      = "0.13"
+zstd      = "0.14"
 
 [dev-dependencies]
 # The public integration suite (tests/): a local mock HTTP server standing in
