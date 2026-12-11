@@ -93,6 +93,7 @@ Archives: `asp-linux-x86_64.tar.gz`, `asp-linux-arm64.tar.gz`,
 asp search "release notes"         # browse; no account needed
 asp show release-notes             # version, price, quality score, description
 asp install release-notes          # verified, then into ~/.claude/skills/release-notes/
+asp install release-notes@1.0.0    # an earlier release, pinned there
 asp list                           # what is installed, where from, and what is not ours
 asp upgrade --dry-run              # what would change; `asp upgrade` to do it
 
@@ -110,6 +111,9 @@ asp verify ./release-notes         # structure and frontmatter
 asp scan ./release-notes           # security scan, offline
 asp package ./release-notes --list # exactly which files would be published
 asp publish ./release-notes        # list it on the marketplace
+
+# later: bump `version:` in SKILL.md (say 1.0.0 -> 1.1.0), then
+asp publish ./release-notes        # publishes 1.1.0; 1.0.0 stays installable
 ```
 
 Browsing and installing free skills need no account at all.
@@ -129,15 +133,17 @@ asp test [path] [--input JSON]     what the model sees; with --input, run the
 asp login / logout / whoami        sign in (device code, or --with-key for CI)
 asp search <query>                 search
 asp show <slug>                    version, price, quality, description
-asp install <slug>                 verify and install into ~/.claude/skills/
+asp install <slug>[@<version>]     verify and install into ~/.claude/skills/;
+                                   with @<version>, that release, pinned
 asp list [--purchased]             what is installed, or what you have bought
 asp uninstall <slug>               remove a skill asp installed
-asp publish [path] [--resume]      list it; --resume finishes an interrupted upload
+asp publish [path] [--resume]      list it, or publish a new version of your listing;
+                                   --resume finishes an interrupted upload
 asp buy <slug> [--crypto]          buy a paid skill (12% off in crypto)
 
   versions
 asp pin <slug> / unpin <slug>      hold a skill at its installed version
-asp upgrade [--dry-run]            bring skills up to date, skipping pins
+asp upgrade [--dry-run]            move skills to their newest version, skipping pins
 asp deps <slug>                    packages, tools and skills it needs
 
   execution and backends
@@ -172,6 +178,41 @@ relies on it:
 
 `list` also shows skills it did not install, flagged, because Claude Code loads
 those too.
+
+## Versions
+
+Every bundle on the marketplace is a numbered release. `asp publish` publishes
+the `version:` in SKILL.md, which must be SemVer (`1.2.0`; a leading `v` is
+dropped). With no `version:`, it publishes the listing's current version, by
+number all the same.
+
+- **A new release** is a bump and a publish: change `version: 1.0.0` to
+  `1.1.0` and run `asp publish` again. Publishing to a listing your workspace
+  already owns adds a version to it, and the new version becomes current.
+  Price and visibility are set when the listing is created; `--price-cents` and
+  `--private` do not change an existing listing.
+- **A published version is never replaced.** Publishing 1.1.0 again is refused
+  (``"`release-notes` 1.1.0 is already published; bump `version` in SKILL.md"``),
+  so everyone who installs 1.1.0 gets the same bytes, verified against the same
+  digest and signature.
+- **Releases only move forward.** A version older than the current one is
+  refused (`1.0.5 is older than the published 1.1.0`), so `upgrade` never offers
+  anyone a downgrade.
+- **Earlier releases stay installable.** `asp install release-notes@1.0.0`
+  fetches 1.0.0 with the digest and signature it was published with, verified
+  exactly like a current install, and **pins** it there: `asp upgrade` skips it
+  until `asp unpin release-notes`. A version that was never published is an
+  error, not a fallback to the current one. kungfu servers keep no releases, so
+  `@<version>` is refused there.
+- **`asp upgrade`** asks each skill's core for its current version and moves
+  every unpinned install that is behind to it, comparing by SemVer precedence
+  (an install newer than the core's current version is reported and left
+  alone). `asp show <slug>` shows the current version.
+
+A publish that fails after its upload began can always be retried:
+`asp publish <path> --resume` uploads to the listing you already own, and if the
+version turns out to be published already with exactly these bytes (the
+confirmation was lost on the way back), it says so and exits 0.
 
 ## Trust and safety
 
@@ -301,12 +342,12 @@ dependencies:
 | Code | Meaning |
 |---|---|
 | 0 | fine |
-| 1 | something failed (including an `upgrade` where anything failed, an unhealthy `doctor`, or an incomplete `scan`) |
-| 2 | usage error: bad arguments, an invalid slug, conflicting flags |
+| 1 | something failed (including an `upgrade` where anything failed, an unhealthy `doctor`, an incomplete `scan`, or a `publish` of a version that is already published or older than the current one) |
+| 2 | usage error: bad arguments, an invalid slug or `@<version>`, conflicting flags |
 | 3 | not allowed yet: the skill needs buying (`asp buy <slug>`), a purchase is still pending, or you need to sign in |
 | 4 | `scan` found something critical |
 | 5 | the skill ran and failed (as opposed to not running) |
-| 6 | `publish` created the listing but the bundle did not land; finish with `asp publish <path> --resume` |
+| 6 | `publish` created the listing (or was `--resume`d) but the bundle did not land; finish with `asp publish <path> --resume`. A new version of an existing listing that did not land exits 1: publish again |
 
 3 is separate on purpose: for a marketplace client, "you have not bought this"
 is a normal answer, and a script should be able to branch on it without parsing

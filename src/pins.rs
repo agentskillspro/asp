@@ -240,9 +240,23 @@ pub async fn upgrade(
             }
         };
 
-        if latest.version == receipt.version {
-            current += 1;
-            continue;
+        match needs_upgrade(&latest.version, &receipt.version) {
+            Upgrade::No => {
+                current += 1;
+                continue;
+            }
+            // Never "upgrade" backwards. A core whose current version is older
+            // than the installed one (an earlier release made current again on
+            // a server you run) is reported and left alone.
+            Upgrade::Newer => {
+                println!(
+                    "  {slug}  {} (newer than `{from}`'s current {}, left alone)",
+                    receipt.version, latest.version
+                );
+                current += 1;
+                continue;
+            }
+            Upgrade::Yes => {}
         }
 
         println!("  {slug}  {} -> {}", receipt.version, latest.version);
@@ -254,7 +268,7 @@ pub async fn upgrade(
             force: true,
             switch_source: false,
         };
-        match install::install(Some(from), &slug, dir, opts).await {
+        match install::install(Some(from), &slug, None, dir, opts).await {
             Ok(0) => upgraded += 1,
             Ok(code) => {
                 println!("    failed (exit {code})");
@@ -300,10 +314,48 @@ pub async fn upgrade(
     Ok(i32::from(failed > 0))
 }
 
+/// Whether an install at `installed` should move to the core's `latest`.
+#[derive(Debug, PartialEq, Eq)]
+enum Upgrade {
+    Yes,
+    No,
+    /// The installed version is newer than the core's current one.
+    Newer,
+}
+
+/// SemVer precedence when both versions are SemVer (`v1.0.0` is `1.0.0`, build
+/// metadata does not count) — the order the marketplace itself keeps releases
+/// in. Otherwise, as before versions were ordered, any difference is an
+/// upgrade: kungfu skills need not declare a SemVer version.
+fn needs_upgrade(latest: &str, installed: &str) -> Upgrade {
+    use std::cmp::Ordering;
+    match crate::version::compare(latest, installed) {
+        Some(Ordering::Greater) => Upgrade::Yes,
+        Some(Ordering::Equal) => Upgrade::No,
+        Some(Ordering::Less) => Upgrade::Newer,
+        None if latest == installed => Upgrade::No,
+        None => Upgrade::Yes,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::skills_dir::Source;
+
+    #[test]
+    fn upgrades_only_move_forward() {
+        assert_eq!(needs_upgrade("1.1.0", "1.0.0"), Upgrade::Yes);
+        assert_eq!(needs_upgrade("1.10.0", "1.9.0"), Upgrade::Yes);
+        assert_eq!(needs_upgrade("1.0.0", "1.0.0-rc.1"), Upgrade::Yes);
+        assert_eq!(needs_upgrade("1.0.0", "1.0.0"), Upgrade::No);
+        assert_eq!(needs_upgrade("v1.0.0", "1.0.0"), Upgrade::No);
+        assert_eq!(needs_upgrade("1.0.0", "1.1.0"), Upgrade::Newer);
+        // Not SemVer: any change is an upgrade, as before.
+        assert_eq!(needs_upgrade("2024-06", "2024-05"), Upgrade::Yes);
+        assert_eq!(needs_upgrade("unknown", "unknown"), Upgrade::No);
+        assert_eq!(needs_upgrade("1.1", "1.0.0"), Upgrade::Yes);
+    }
 
     fn install_fake(root: &Path, slug: &str, version: &str, pinned: bool) {
         let dir = root.join(slug);

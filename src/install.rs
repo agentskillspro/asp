@@ -33,15 +33,30 @@ pub struct Options {
     pub switch_source: bool,
 }
 
+/// Install `slug`: its current release, or with `version` that release, held
+/// there by a pin so `upgrade` leaves it alone.
 pub async fn install(
     core: Option<&str>,
     slug: &SkillSlug,
+    version: Option<&str>,
     dir: Option<&Path>,
     opts: Options,
 ) -> Result<i32> {
     let root = skills_dir::resolve(dir)?;
     let mut client = Client::resolve(core)?;
     let asp = hint::asp(core);
+
+    // kungfu serves each skill's files as they are now; it has no releases to
+    // choose between. Refused before anything is touched, the way other
+    // features a core lacks are.
+    if let (Some(v), Kind::Kungfu) = (version, client.core_kind()) {
+        bail!(
+            "`{}` is a kungfu server, which serves only the current version of a skill and \
+             cannot install {slug}@{v}. Install `{slug}` without `@{v}`, or install it from \
+             the marketplace with --core cloud.",
+            client.core_name()
+        );
+    }
 
     // Everything below happens holding the per-skill lock, so a concurrent
     // install of the same skill waits rather than interleaving.
@@ -86,7 +101,20 @@ pub async fn install(
     if !opts.force {
         if let Some(prev) = &previous {
             if prev.source.origin == source.origin {
-                if let Ok(listing) = client.skill(slug).await {
+                if let Some(want) = version {
+                    if crate::version::same(want, &prev.version) {
+                        println!("`{slug}` {} is already installed.", prev.version);
+                        // Asked for by version: hold it there, as a fresh
+                        // install of that version would.
+                        if !prev.pinned {
+                            let mut held = prev.clone();
+                            held.pinned = true;
+                            skills_dir::rewrite_receipt(&target, &held)?;
+                            print_pinned(&asp, slug, &held.version);
+                        }
+                        return Ok(0);
+                    }
+                } else if let Ok(listing) = client.skill(slug).await {
                     if listing.version == prev.version {
                         println!("`{slug}` {} is already installed.", prev.version);
                         return Ok(0);
@@ -130,12 +158,27 @@ pub async fn install(
                 signed_by: None,
                 source,
                 previous,
+                pin: false,
             },
+            &asp,
         );
     }
 
-    let download = match client.download(slug).await {
+    let download = match client.download(slug, version).await {
         Ok(d) => d,
+        // With a version, a 404 is usually that release rather than the skill.
+        Err(ApiError::NotFound(msg)) if version.is_some() => {
+            let v = version.unwrap_or_default();
+            match client.skill(slug).await {
+                Ok(current) => bail!(
+                    "`{slug}` has no published version {v} on `{}` (its current version is \
+                     {}). Nothing was installed.",
+                    client.core_name(),
+                    current.version
+                ),
+                Err(_) => bail!("{msg}"),
+            }
+        }
         Err(ApiError::PaymentRequired(_)) => {
             // Fetch the price so the message is actionable rather than just "no".
             let price = client
@@ -166,11 +209,23 @@ pub async fn install(
     if download.slug.as_deref().is_some_and(|s| s != slug.as_str()) {
         bail!("the core answered with a download for a different skill; refusing it");
     }
-    let Some(version) = download.version.clone().filter(|v| !v.is_empty()) else {
+    let Some(served) = download.version.clone().filter(|v| !v.is_empty()) else {
         bail!(
             "the core did not say which version of `{slug}` it is serving; refusing to install it"
         );
     };
+    // The signature covers the version, so a validly signed bundle of another
+    // release would pass every check below. Asked for one; must get that one.
+    if let Some(want) = version {
+        if !crate::version::same(want, &served) {
+            bail!(
+                "`{slug}` {want} was asked for, but the core served {served}; refusing to \
+                 install it"
+            );
+        }
+    }
+    let pin = version.is_some();
+    let version = served;
     let Some(expected) = download.sha256.as_deref().map(str::to_ascii_lowercase) else {
         bail!(
             "`{slug}` has no published checksum, so the download cannot be verified; \
@@ -240,8 +295,14 @@ pub async fn install(
             signed_by,
             source,
             previous,
+            pin,
         },
+        &asp,
     )
+}
+
+fn print_pinned(asp: &str, slug: &SkillSlug, version: &str) {
+    println!("  pinned at {version}; `{asp} unpin {slug}` to allow upgrades");
 }
 
 /// What is known about an install once its files are staged.
@@ -251,6 +312,8 @@ struct Installed {
     signed_by: Option<String>,
     source: Source,
     previous: Option<Receipt>,
+    /// Installed by explicit version: pin it there.
+    pin: bool,
 }
 
 /// Record and swap — the half of installing that is the same whichever core
@@ -263,6 +326,7 @@ fn finish(
     slug: &SkillSlug,
     staged: tempfile::TempDir,
     i: Installed,
+    asp: &str,
 ) -> Result<i32> {
     let skill_md = std::fs::symlink_metadata(staged.path().join("SKILL.md"));
     if !skill_md.is_ok_and(|m| m.file_type().is_file()) {
@@ -279,9 +343,10 @@ fn finish(
         installed_at: now_rfc3339(),
         sha256: i.sha256,
         signed_by: i.signed_by.clone(),
-        // Preserve a pin across a reinstall: someone who pinned a skill and
-        // then ran `install --force` still means it to be held.
-        pinned: i.previous.as_ref().is_some_and(|r| r.pinned),
+        // An explicit `<slug>@<version>` pins. And a pin survives a reinstall:
+        // someone who pinned a skill and then ran `install --force` still means
+        // it to be held.
+        pinned: i.pin || i.previous.as_ref().is_some_and(|r| r.pinned),
         dependencies,
         source: i.source,
     };
@@ -296,6 +361,9 @@ fn finish(
     // Its own line: the path can be long, and this is the line that matters.
     if let Some(k) = &i.signed_by {
         println!("  signature verified, key {k}");
+    }
+    if receipt.pinned {
+        print_pinned(asp, slug, &i.version);
     }
     Ok(0)
 }
@@ -417,7 +485,7 @@ pub fn uninstall(slug: &SkillSlug, dir: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");

@@ -38,8 +38,9 @@ mod signing;
 mod skills_dir;
 mod slug;
 mod transport;
+mod version;
 
-use crate::slug::SkillSlug;
+use crate::slug::{SkillSlug, SkillSpec};
 
 #[derive(Parser)]
 #[command(
@@ -126,15 +127,22 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Show everything known about one skill.
+    /// Show everything known about one skill, including its current version.
     Show {
         slug: SkillSlug,
         #[arg(long)]
         json: bool,
     },
-    /// Install a skill.
+    /// Install a skill: its current version, or `<slug>@<version>` for a
+    /// specific published release.
+    ///
+    /// Installing a specific version pins it there, so `asp upgrade` leaves it
+    /// alone until `asp unpin <slug>`. Either way the bundle must match the
+    /// checksum and signature it was published with.
     Install {
-        slug: SkillSlug,
+        /// The skill, e.g. `release-notes` or `release-notes@1.0.0`.
+        #[arg(value_name = "SLUG[@VERSION]")]
+        spec: SkillSpec,
         /// Install somewhere other than the default skills directory.
         #[arg(long)]
         dir: Option<PathBuf>,
@@ -176,7 +184,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Hold a skill at its installed version.
+    /// Hold a skill at its installed version; `upgrade` skips it.
     Pin {
         slug: SkillSlug,
         #[arg(long)]
@@ -196,7 +204,8 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Bring installed skills up to date. Pinned ones are skipped.
+    /// Bring installed skills up to their core's current version. Pinned ones
+    /// (including anything installed as `<slug>@<version>`) are skipped.
     Upgrade {
         /// Upgrade only this skill.
         slug: Option<SkillSlug>,
@@ -270,7 +279,13 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Publish a skill to the marketplace.
+    /// Publish a skill, or a new version of one you already publish.
+    ///
+    /// The bundle is published as the `version:` in SKILL.md (SemVer), or as
+    /// the listing's current version when SKILL.md names none. To release an
+    /// update, bump `version` and publish again: the marketplace keeps every
+    /// published version installable (`asp install <slug>@<version>`), never
+    /// replaces one, and refuses a version older than the current one.
     Publish {
         #[arg(default_value = ".")]
         path: PathBuf,
@@ -281,7 +296,9 @@ enum Commands {
         #[arg(long)]
         private: bool,
         /// Finish an earlier publish whose bundle upload failed: upload the
-        /// bundle to the listing you already own instead of creating one.
+        /// bundle to the listing you already own instead of creating one. Safe
+        /// to repeat: a version already published with these exact bytes is a
+        /// no-op.
         #[arg(long, conflicts_with_all = ["price_cents", "private"])]
         resume: bool,
     },
@@ -339,7 +356,7 @@ async fn run() -> Result<i32> {
         .map(|_| 0),
         Commands::Show { slug, json } => search::show(core, &slug, json).await.map(|_| 0),
         Commands::Install {
-            slug,
+            spec,
             dir,
             force,
             switch_source,
@@ -348,7 +365,14 @@ async fn run() -> Result<i32> {
                 force,
                 switch_source,
             };
-            install::install(core, &slug, dir.as_deref(), opts).await
+            install::install(
+                core,
+                &spec.slug,
+                spec.version.as_deref(),
+                dir.as_deref(),
+                opts,
+            )
+            .await
         }
         Commands::List {
             purchased,

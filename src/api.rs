@@ -92,9 +92,14 @@ pub enum ApiError {
     /// someone with a wrong kungfu API key to run it sends them nowhere.
     #[error("{}", .0.unauthorized_hint())]
     Unauthorized(Kind),
-    /// The name is already taken.
+    /// The name is already taken, or (publishing) the version is. Carries the
+    /// server's own explanation when it gave one, since a 409 has more than one
+    /// cause and the caller may need to tell them apart.
     #[error("{0}")]
     Conflict(String),
+    /// The server refused the request as malformed (400), in its own words.
+    #[error("{0}")]
+    BadRequest(String),
     /// Signed in, but not allowed to do this. The message is specific to the
     /// kind of core: a plan limit on the marketplace, a key's permissions on
     /// kungfu.
@@ -275,6 +280,12 @@ impl Client {
             )));
         }
         let body = res.text().await.unwrap_or_default();
+        // The API explains a refusal as `{"error": "..."}`; anything else is
+        // passed on as it came.
+        let said = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v["error"].as_str().map(str::to_string))
+            .unwrap_or_else(|| body.trim().to_string());
         Err(match status.as_u16() {
             401 => ApiError::Unauthorized(self.core.kind),
             403 => ApiError::Forbidden(match self.core.kind {
@@ -290,7 +301,11 @@ impl Client {
                 ),
             }),
             402 => ApiError::PaymentRequired(subject.to_string()),
+            409 if !said.is_empty() => ApiError::Conflict(said),
             409 => ApiError::Conflict(format!("`{subject}` is already taken on this server")),
+            400 => {
+                ApiError::BadRequest(format!("`{}` refused to {}: {said}", self.name, op.action))
+            }
             404 => ApiError::NotFound(match op.skill {
                 Some(s) => format!("no skill called `{s}` on `{}`", self.name),
                 None => format!(
@@ -420,10 +435,18 @@ impl Client {
             .await
     }
 
-    pub async fn download(&self, slug: &SkillSlug) -> Result<Download, ApiError> {
-        let res = self
-            .send(self.req(reqwest::Method::GET, &format!("/v1/skills/{slug}/download")))
-            .await?;
+    /// Where to fetch `slug` from: its current release, or with `version`, that
+    /// earlier one (served with the digest and signature it was published with).
+    pub async fn download(
+        &self,
+        slug: &SkillSlug,
+        version: Option<&str>,
+    ) -> Result<Download, ApiError> {
+        let mut rb = self.req(reqwest::Method::GET, &format!("/v1/skills/{slug}/download"));
+        if let Some(v) = version {
+            rb = rb.query(&[("version", v)]);
+        }
+        let res = self.send(rb).await?;
         self.decode(res, op("download it", Some(slug.as_str())))
             .await
     }
@@ -517,14 +540,26 @@ impl Client {
         self.decode(res, op("publish", None)).await
     }
 
-    /// Ask where to upload a listing's bundle. Allowed again on a listing the
-    /// caller owns, which is what makes `publish --resume` possible.
-    pub async fn bundle_upload_url(&self, slug: &SkillSlug) -> Result<serde_json::Value, ApiError> {
+    /// Ask where to upload the bundle of `version` of a listing the caller
+    /// owns.
+    ///
+    /// The version is always named. Without one the server falls back to the
+    /// listing's current version and will replace an already published
+    /// release's bytes; with one, a published version is immutable and an older
+    /// one is refused (409), which is the only behaviour asp wants.
+    pub async fn bundle_upload_url(
+        &self,
+        slug: &SkillSlug,
+        version: &str,
+    ) -> Result<serde_json::Value, ApiError> {
         let res = self
-            .send(self.req(
-                reqwest::Method::POST,
-                &format!("/v1/marketplace/listings/{slug}/bundle"),
-            ))
+            .send(
+                self.req(
+                    reqwest::Method::POST,
+                    &format!("/v1/marketplace/listings/{slug}/bundle"),
+                )
+                .json(&serde_json::json!({ "version": version })),
+            )
             .await?;
         self.decode(res, op("upload a bundle for it", Some(slug.as_str())))
             .await
@@ -549,13 +584,23 @@ impl Client {
         Ok(())
     }
 
-    /// Have the server fetch back what was uploaded, scan it and record its hash.
-    pub async fn confirm_bundle(&self, slug: &SkillSlug) -> Result<serde_json::Value, ApiError> {
+    /// Have the server fetch back what was uploaded for `version`, scan it,
+    /// record its hash and make it the listing's current version. Confirming a
+    /// published version again with the same bytes is a no-op, so a retry is
+    /// safe.
+    pub async fn confirm_bundle(
+        &self,
+        slug: &SkillSlug,
+        version: &str,
+    ) -> Result<serde_json::Value, ApiError> {
         let res = self
-            .send(self.req(
-                reqwest::Method::POST,
-                &format!("/v1/marketplace/listings/{slug}/bundle/confirm"),
-            ))
+            .send(
+                self.req(
+                    reqwest::Method::POST,
+                    &format!("/v1/marketplace/listings/{slug}/bundle/confirm"),
+                )
+                .json(&serde_json::json!({ "version": version })),
+            )
             .await?;
         self.decode(res, op("confirm the bundle", Some(slug.as_str())))
             .await

@@ -254,6 +254,16 @@ async fn login_with_key_stores_the_token_on_the_profile_it_signed_in_to() {
     );
     let last = api.received_requests().await.unwrap().pop().unwrap();
     assert_eq!(last.headers["authorization"], "Bearer aspk_newer");
+
+    // Signed in, `whoami --json` says so in the same field the signed-out
+    // answer uses, alongside the session.
+    let r = env.asp(&["whoami", "--json"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    let v: Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(v["signed_in"], true, "{r:?}");
+    assert_eq!(v["core"], "cloud", "{r:?}");
+    assert_eq!(v["workspace_id"], "ws_1", "{r:?}");
+    assert_eq!(v["principal"], "api_key", "{r:?}");
 }
 
 #[tokio::test]
