@@ -46,7 +46,7 @@ serde_norway = "0.9"
 # Release numbers: publishing names one, `install <slug>@<version>` pins one,
 # and `upgrade` only ever moves forward by SemVer precedence.
 semver    = "1"
-sha2      = "0.10"
+sha2      = "0.11"
 thiserror = "2"
 tar       = "0.4"
 # Unique staging directories and private, atomically-renamed config writes.
