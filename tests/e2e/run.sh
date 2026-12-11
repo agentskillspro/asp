@@ -155,7 +155,13 @@ else
   check cloud "publish without object storage: incomplete, exit 6" 6 --err "cannot accept bundles" --err "--resume" --no "Published" -- publish "$W/notes"
 fi
 check cloud "published version is the SKILL.md version" 0 --json '.version == "1.2.3"' -- show "$SLUG" --json
-check cloud "publish again: slug taken, resume suggested" 1 --err "slug \`$SLUG\` is already listed" --err "--resume" -- publish "$W/notes"
+# Publishing to a listing you own publishes a new version; the same version
+# again is refused, because a published version is never replaced.
+if [[ $E2E_S3 == minio ]]; then
+  check cloud "publish again: same version refused, bump suggested" 1 --err "\`$SLUG\` 1.2.3 is already published; bump \`version\` in SKILL.md" --no "Published" -- publish "$W/notes"
+else
+  check cloud "publish again without object storage: not published" 1 --err "cannot accept bundles" --no "Published" -- publish "$W/notes"
+fi
 check cloud "publish the scaffold placeholder is refused" 1 --err "placeholder" -- publish "$W/e2e-scaffold"
 check cloud "publish a critical skill is refused" 1 --err "critical" -- publish "$W/evil"
 skill "$W/private" "e2e-private-$RUN_ID" "$DESC"
@@ -180,6 +186,76 @@ if [[ $E2E_S3 == minio ]]; then
   check cloud "uninstall" 0 --out "Removed" -- uninstall "$SLUG"
 else
   check cloud "install without object storage" 1 --err "not enabled" -- install "$SLUG"
+fi
+
+# ================================================================ cloud, versions
+
+# A listing's releases: each published version stays installable with the
+# digest and signature it was published with, none is ever replaced, releases
+# only move forward, `upgrade` follows them unless pinned, and
+# `install <slug>@<version>` pins.
+if [[ $E2E_S3 == minio ]]; then
+  log "cloud core, versions"
+  VSLUG="e2e-vers-$(echo "$RUN_ID" | tr '_' '-')"
+  skill "$W/vers" "$VSLUG" "$DESC" 1.0.0 "Release one."
+  # receipt_of <jq on the receipt>: a --json check on this skill's receipt.
+  receipt_of() { echo ".installed[] | select(.slug == \"$VSLUG\") | $1"; }
+
+  check cloud "versions: publish 1.0.0" 0 --out "Published \`$VSLUG\` 1.0.0" -- publish "$W/vers"
+  check cloud "versions: install the current release (1.0.0)" 0 --out "Installed \`$VSLUG\` 1.0.0" --out "signature verified" --no "pinned" -- install "$VSLUG"
+  V1_SHA=$(jq -r "$(receipt_of .sha256)" <("$ASP_BIN" list --json))
+
+  sed -i 's/^version: .*/version: 1.1.0/; s/^Release one\./Release two./' "$W/vers/SKILL.md"
+  check cloud "versions: publish 1.1.0 to the existing listing" 0 --out "Published \`$VSLUG\` 1.1.0" --no "Created listing" -- publish "$W/vers"
+  check cloud "versions: show displays the current version (1.1.0)" 0 --out "version +1.1.0" -- show "$VSLUG"
+  check cloud "versions: show --json current = 1.1.0" 0 --json '.version == "1.1.0"' -- show "$VSLUG" --json
+  check cloud "versions: re-publish 1.1.0 refused" 1 --err "\`$VSLUG\` 1.1.0 is already published; bump \`version\` in SKILL.md" --no "Published|--resume" -- publish "$W/vers"
+  check cloud "versions: --resume of the published 1.1.0 is an idempotent no-op" 0 --out "already published with exactly this bundle" -- publish "$W/vers" --resume
+
+  sed -i 's/^version: .*/version: 1.0.5/' "$W/vers/SKILL.md"
+  check cloud "versions: publish 1.0.5 (older) refused" 1 --err "1\.0\.5 is older than the published 1\.1\.0" --no "Published" -- publish "$W/vers"
+  check cloud "versions: current still 1.1.0" 0 --json '.version == "1.1.0"' -- show "$VSLUG" --json
+  sed -i 's/^version: .*/version: 1.1.0/' "$W/vers/SKILL.md"
+
+  check cloud "versions: upgrade --dry-run offers 1.0.0 -> 1.1.0" 0 --out "$VSLUG +1\.0\.0 -> 1\.1\.0" --out "1 would be upgraded" -- upgrade --dry-run
+  check cloud "versions: upgrade moves the unpinned 1.0.0 install to 1.1.0" 0 --out "1 upgraded" -- upgrade
+  check cloud "versions: receipt at 1.1.0, signed, unpinned" 0 --json "$(receipt_of '.version == "1.1.0" and (.signed_by | length > 0) and (.pinned | not)')" -- list --json
+  if grep -q '^Release two\.' "$CLAUDE_SKILLS_DIR/$VSLUG/SKILL.md"; then
+    record PASS cloud "versions: upgraded files are 1.1.0's" ""
+  else
+    record FAIL cloud "versions: upgraded files are 1.1.0's" "$(tr '\n' ' ' <"$CLAUDE_SKILLS_DIR/$VSLUG/SKILL.md")"
+  fi
+  check cloud "versions: upgrade again: up to date" 0 --out "Everything is up to date" -- upgrade
+
+  check cloud "versions: install @1.0.0 installs the old release, signature verified, pinned" 0 \
+    --out "Installed \`$VSLUG\` 1\.0\.0" --out "signature verified" \
+    --out "pinned at 1\.0\.0; \`asp unpin $VSLUG\` to allow upgrades" -- install "$VSLUG@1.0.0"
+  check cloud "versions: receipt pinned at 1.0.0 with 1.0.0's published digest" 0 \
+    --json "$(receipt_of ".version == \"1.0.0\" and .pinned == true and .sha256 == \"$V1_SHA\" and (.signed_by | length > 0)")" -- list --json
+  if grep -q '^Release one\.' "$CLAUDE_SKILLS_DIR/$VSLUG/SKILL.md"; then
+    record PASS cloud "versions: installed files are 1.0.0's" ""
+  else
+    record FAIL cloud "versions: installed files are 1.0.0's" "$(tr '\n' ' ' <"$CLAUDE_SKILLS_DIR/$VSLUG/SKILL.md")"
+  fi
+  check cloud "versions: upgrade leaves the pinned 1.0.0 alone" 0 --out "$VSLUG +1\.0\.0 \(pinned, skipped\)" -- upgrade
+  check cloud "versions: still 1.0.0 after upgrade" 0 --json "$(receipt_of '.version == "1.0.0"')" -- list --json
+  check cloud "versions: install @9.9.9 is a clear not-found" 1 --err "\`$VSLUG\` has no published version 9\.9\.9 on \`cloud\` \(its current version is 1\.1\.0\)" -- install "$VSLUG@9.9.9"
+  check cloud "versions: install @1.2 is a usage error" 2 --err "not a SemVer version" -- install "$VSLUG@1.2"
+
+  # Both releases are served signed, each over its own digest, and asp
+  # verifies whichever it installs.
+  for v in 1.0.0 1.1.0; do
+    check cloud "versions: install @$v --force verifies its signature" 0 --out "Installed \`$VSLUG\` $v" --out "signature verified, key" -- install "$VSLUG@$v" --force
+  done
+  DL0=$(curl -sf "$API_URL/v1/skills/$VSLUG/download?version=1.0.0" | jq -c '{version, sha256, s: (.signature | length > 0)}')
+  DL1=$(curl -sf "$API_URL/v1/skills/$VSLUG/download" | jq -c '{version, sha256, s: (.signature | length > 0)}')
+  if jq -en --argjson a "$DL0" --argjson b "$DL1" --arg v1 "$V1_SHA" \
+    '$a.version == "1.0.0" and $b.version == "1.1.0" and $a.sha256 == $v1 and $a.sha256 != $b.sha256 and $a.s and $b.s' >/dev/null; then
+    record PASS cloud "versions: API serves each release signed with its own digest" ""
+  else
+    record FAIL cloud "versions: API serves each release signed with its own digest" "$DL0 / $DL1"
+  fi
+  check cloud "versions: uninstall" 0 --out "Removed" -- uninstall "$VSLUG"
 fi
 
 # Buying. Settlement needs the Stripe webhook, which needs a webhook secret this

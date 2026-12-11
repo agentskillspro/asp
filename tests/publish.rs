@@ -11,13 +11,25 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 /// A cloud core that accepts a publish of `slug` at `version`, with object
 /// storage answering `put_status` to the upload.
 async fn publish_core(slug: &str, version: &str, put_status: u16) -> (MockServer, MockServer) {
+    publish_core_with(slug, version, put_status, 200).await
+}
+
+/// [`publish_core`], with creating the listing answering `create_status` (409:
+/// it already exists).
+async fn publish_core_with(
+    slug: &str,
+    version: &str,
+    put_status: u16,
+    create_status: u16,
+) -> (MockServer, MockServer) {
     let api = MockServer::start().await;
     let storage = MockServer::start().await;
     cloud_core(&api, json!({"keys": []})).await;
     Mock::given(method("POST"))
         .and(path("/v1/marketplace/listings"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"listing_id": "lst_1", "slug": slug})),
+            ResponseTemplate::new(create_status)
+                .set_body_json(json!({"listing_id": "lst_1", "slug": slug})),
         )
         .mount(&api)
         .await;
@@ -35,7 +47,7 @@ async fn publish_core(slug: &str, version: &str, put_status: u16) -> (MockServer
             "/v1/marketplace/listings/{slug}/bundle/confirm"
         )))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "sha256": "ab".repeat(32), "scan": "clean",
+            "sha256": "ab".repeat(32), "scan": "clean", "version": version,
         })))
         .mount(&api)
         .await;
@@ -200,25 +212,246 @@ async fn a_failed_upload_is_not_published_and_resume_finishes_it() {
     );
 }
 
+/// The `{"version"}` body of every bundle and confirm call.
+async fn bundle_versions(api: &MockServer, slug: &str) -> Vec<(String, serde_json::Value)> {
+    let reqs = api.received_requests().await.unwrap();
+    reqs.iter()
+        .filter(|r| {
+            r.method.as_str() == "POST"
+                && r.url
+                    .path()
+                    .starts_with(&format!("/v1/marketplace/listings/{slug}/bundle"))
+        })
+        .map(|r| (r.url.path().to_string(), r.body_json().unwrap()))
+        .collect()
+}
+
 #[tokio::test]
-async fn resume_refuses_a_version_the_listing_does_not_have() {
-    let (api, storage) = publish_core("ver", "1.0.0", 200).await;
+async fn both_bundle_calls_name_the_skill_md_version() {
+    let (api, _storage) = publish_core("named", "2.0.0", 200).await;
+    let env = Env::new();
+    env.write_config(&cloud_profile(&api.uri()));
+    let dir = env.skill_dir("named", "Named", "A skill published by name.", "v2.0.0");
+    let r = env.asp(&["publish", dir.to_str().unwrap()]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(r.stdout.contains("Published `named` 2.0.0."), "{r:?}");
+    let calls = bundle_versions(&api, "named").await;
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    for (p, body) in &calls {
+        // Without a version the server would use the listing's and could
+        // replace a published release; asp never sends that call.
+        assert_eq!(body, &json!({"version": "2.0.0"}), "{p}");
+    }
+    assert!(calls[1].0.ends_with("/bundle/confirm"));
+}
+
+#[tokio::test]
+async fn resume_publishes_the_skill_md_version() {
+    let (api, storage) = publish_core("ver", "2.0.0", 200).await;
     let env = Env::new();
     env.write_config(&cloud_profile(&api.uri()));
     let dir = env.skill_dir("ver", "Ver", "A skill whose version moved on.", "2.0.0");
     let r = env.asp(&["publish", dir.to_str().unwrap(), "--resume"]);
-    assert_eq!(r.code, 6, "{r:?}");
-    assert!(r.stderr.contains("version 1.0.0"), "{r:?}");
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(r.stdout.contains("Published `ver` 2.0.0."), "{r:?}");
+    assert_eq!(storage.received_requests().await.unwrap().len(), 1);
+    assert!(bundle_versions(&api, "ver")
+        .await
+        .iter()
+        .all(|(_, b)| b["version"] == "2.0.0"));
+}
+
+#[tokio::test]
+async fn a_server_that_ignores_the_version_is_refused_before_uploading() {
+    // A server that predates versioned publishing answers with the listing's
+    // own version; the bytes would be served (and signed) as that one.
+    let (api, storage) = publish_core("old", "1.0.0", 200).await;
+    let env = Env::new();
+    env.write_config(&cloud_profile(&api.uri()));
+    let dir = env.skill_dir("old", "Old", "A skill on an older server.", "2.0.0");
+    let r = env.asp(&["publish", dir.to_str().unwrap(), "--resume"]);
+    assert_eq!(r.code, 1, "{r:?}");
+    assert!(
+        r.stderr
+            .contains("does not support publishing a new version"),
+        "{r:?}"
+    );
     assert!(storage.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn a_taken_slug_suggests_resume() {
+async fn an_existing_listing_of_yours_gets_a_new_version() {
+    let (api, storage) = publish_core_with("mine", "1.1.0", 200, 409).await;
+    let env = Env::new();
+    env.write_config(&cloud_profile(&api.uri()));
+    let dir = env.skill_dir("mine", "Mine", "A skill with a second release.", "1.1.0");
+    let r = env.asp(&["publish", dir.to_str().unwrap(), "--price-cents", "900"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(r.stdout.contains("Published `mine` 1.1.0."), "{r:?}");
+    assert!(
+        r.stderr
+            .contains("--price-cents and --private are not applied"),
+        "{r:?}"
+    );
+    assert_eq!(storage.received_requests().await.unwrap().len(), 1);
+}
+
+/// A core whose listing `slug` exists and whose bundle call answers `status`
+/// with `{"error": said}`.
+async fn refusing_core(slug: &str, status: u16, said: &str) -> (MockServer, MockServer) {
+    let api = MockServer::start().await;
+    let storage = MockServer::start().await;
+    cloud_core(&api, json!({"keys": []})).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/marketplace/listings"))
+        .respond_with(ResponseTemplate::new(409))
+        .mount(&api)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/marketplace/listings/{slug}/bundle")))
+        .respond_with(ResponseTemplate::new(status).set_body_json(json!({ "error": said })))
+        .mount(&api)
+        .await;
+    (api, storage)
+}
+
+#[tokio::test]
+async fn a_published_version_is_refused_with_what_to_do() {
+    let (api, storage) = refusing_core(
+        "rel",
+        409,
+        "rel 1.1.0 is already published; bump the version",
+    )
+    .await;
+    let env = Env::new();
+    env.write_config(&cloud_profile(&api.uri()));
+    let dir = env.skill_dir("rel", "Rel", "A skill released twice.", "1.1.0");
+    let r = env.asp(&["publish", dir.to_str().unwrap()]);
+    assert_eq!(r.code, 1, "{r:?}");
+    assert!(
+        r.stderr
+            .contains("`rel` 1.1.0 is already published; bump `version` in SKILL.md"),
+        "{r:?}"
+    );
+    assert!(!r.all().contains("--resume"), "nothing to resume: {r:?}");
+    assert!(storage.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_older_version_is_refused_with_what_to_do() {
+    let (api, storage) = refusing_core(
+        "rel",
+        409,
+        "version 1.0.5 is not newer than the published 1.1.0; bump the version",
+    )
+    .await;
+    let env = Env::new();
+    env.write_config(&cloud_profile(&api.uri()));
+    let dir = env.skill_dir("rel", "Rel", "A skill going backwards.", "1.0.5");
+    let r = env.asp(&["publish", dir.to_str().unwrap()]);
+    assert_eq!(r.code, 1, "{r:?}");
+    assert!(
+        r.stderr.contains("1.0.5 is older than the published 1.1.0"),
+        "{r:?}"
+    );
+    assert!(storage.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn resume_of_a_version_already_published_with_these_bytes_is_a_no_op() {
+    let env = Env::new();
+    let dir = env.skill_dir(
+        "done",
+        "Done",
+        "A skill whose confirm answer was lost.",
+        "1.0.0",
+    );
+    // The bytes publish would upload: packaging is deterministic.
+    let out = env.work().join("done.tar.zst");
+    let r = env.asp(&[
+        "package",
+        dir.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(r.code, 0, "{r:?}");
+    let sha = sha256(&std::fs::read(&out).unwrap());
+    std::fs::remove_file(&out).unwrap();
+
+    for (published, code, says) in [
+        (sha.clone(), 0, "already published with exactly this bundle"),
+        ("cd".repeat(32), 1, "is already published; bump `version`"),
+    ] {
+        let (api, storage) = refusing_core(
+            "done",
+            409,
+            "done 1.0.0 is already published; bump the version",
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/marketplace/listings/done/bundle/confirm"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "version": "1.0.0", "sha256": published, "scan": "clean",
+            })))
+            .mount(&api)
+            .await;
+        env.write_config(&cloud_profile(&api.uri()));
+        let r = env.asp(&["publish", dir.to_str().unwrap(), "--resume"]);
+        assert_eq!(r.code, code, "{r:?}");
+        assert!(r.all().contains(says), "{r:?}");
+        assert!(storage.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_version_that_is_not_semver_is_refused_before_anything_is_sent() {
+    let (api, storage) = publish_core("loose", "1.2", 200).await;
+    let env = Env::new();
+    env.write_config(&cloud_profile(&api.uri()));
+    let dir = env.skill_dir("loose", "Loose", "A skill with a loose version.", "\"1.2\"");
+    let r = env.asp(&["publish", dir.to_str().unwrap()]);
+    assert_eq!(r.code, 1, "{r:?}");
+    assert!(r.stderr.contains("not a SemVer version"), "{r:?}");
+    let reqs = api.received_requests().await.unwrap();
+    assert!(calls(&reqs, "POST", "/v1/marketplace/listings").is_empty());
+    assert!(storage.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn without_a_skill_md_version_the_listing_version_is_named() {
+    let (api, _storage) = publish_core("bare", "1.4.0", 200).await;
+    get_json(&api, "/v1/skills/bare", listing("bare", "1.4.0")).await;
+    let env = Env::new();
+    env.write_config(&cloud_profile(&api.uri()));
+    let dir = env.work().join("bare");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: Bare\ndescription: A skill with no version line.\n---\n\nbody\n",
+    )
+    .unwrap();
+    let r = env.asp(&["publish", dir.to_str().unwrap(), "--resume"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(r.stdout.contains("Published `bare` 1.4.0."), "{r:?}");
+    assert!(bundle_versions(&api, "bare")
+        .await
+        .iter()
+        .all(|(_, b)| b["version"] == "1.4.0"));
+}
+
+#[tokio::test]
+async fn a_slug_listed_by_another_workspace_is_explained() {
     let api = MockServer::start().await;
     cloud_core(&api, json!({"keys": []})).await;
     Mock::given(method("POST"))
         .and(path("/v1/marketplace/listings"))
         .respond_with(ResponseTemplate::new(409))
+        .mount(&api)
+        .await;
+    // The listing exists and is not ours: the upload is refused.
+    Mock::given(method("POST"))
+        .and(path("/v1/marketplace/listings/taken/bundle"))
+        .respond_with(ResponseTemplate::new(403))
         .mount(&api)
         .await;
     let env = Env::new();
@@ -231,6 +464,10 @@ async fn a_taken_slug_suggests_resume() {
     );
     let r = env.asp(&["publish", dir.to_str().unwrap()]);
     assert_eq!(r.code, 1, "{r:?}");
-    assert!(r.stderr.contains("slug `taken` is already listed"), "{r:?}");
-    assert!(r.stderr.contains("--resume"), "{r:?}");
+    assert!(
+        r.stderr
+            .contains("slug `taken` is already listed on this server by another workspace"),
+        "{r:?}"
+    );
+    assert!(r.stderr.contains("`name:` in SKILL.md"), "{r:?}");
 }

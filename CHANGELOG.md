@@ -24,6 +24,20 @@ or GitHub Releases before it.
   `asp publish --resume` finishes a publish whose upload failed (exit code 6);
   `asp install --switch-source` replaces a same-named skill from another core.
 - `ASP_CONFIG_DIR` overrides the config location.
+- Versioned publishing. `asp publish` names the version on both bundle calls
+  (SKILL.md's `version:`, else the listing's current one), so a published
+  version is never replaced. Publishing to a listing you already own publishes a
+  new version, which becomes current; re-publishing a version, or publishing
+  one older than the current, is refused with what to do (exit 1), as is a slug
+  another workspace owns. SKILL.md's `version:` must be SemVer to publish to
+  the marketplace. `publish --resume` of a version already published with the
+  same bytes is a no-op.
+- `asp install <slug>@<version>` installs an earlier published release,
+  verified against the digest and signature it was published with, and pins it
+  so `upgrade` leaves it alone. Refused on kungfu cores, which keep no releases.
+- `asp upgrade` moves unpinned installs to their core's current version by
+  SemVer precedence and never backwards; versions that are not SemVer upgrade
+  on any change.
 - A public integration test suite that drives the real binary against an
   in-process mock core (hostile bundles, redirects, signatures, publish
   contents, exit codes), and README screenshots generated from real runs by

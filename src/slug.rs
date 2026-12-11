@@ -75,6 +75,67 @@ impl AsRef<std::path::Path> for SkillSlug {
     }
 }
 
+/// What `install` takes: a slug, optionally pinned to a release with
+/// `<slug>@<version>`.
+///
+/// The spec is split at the `@` *before* the slug is parsed, so the slug
+/// grammar stays exactly as strict as everywhere else (`@` is never part of a
+/// slug), and the version must be SemVer (see [`crate::version`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillSpec {
+    pub slug: SkillSlug,
+    /// The release asked for, without a leading `v`; `None` means current.
+    pub version: Option<String>,
+}
+
+/// Why a string is not a `<slug>[@<version>]`.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum SpecError {
+    #[error(transparent)]
+    Slug(#[from] SlugError),
+    #[error("{0}")]
+    Version(String),
+}
+
+impl SkillSpec {
+    pub fn parse(raw: &str) -> Result<Self, SpecError> {
+        let Some((slug, version)) = raw.split_once('@') else {
+            return Ok(Self {
+                slug: SkillSlug::parse(raw)?,
+                version: None,
+            });
+        };
+        let slug = SkillSlug::parse(slug)?;
+        if version.is_empty() {
+            return Err(SpecError::Version(format!(
+                "`{raw}` names no version after the `@`; use `{slug}@1.2.0`, or just `{slug}` \
+                 for the current one"
+            )));
+        }
+        let v = crate::version::parse(version).map_err(SpecError::Version)?;
+        Ok(Self {
+            slug,
+            version: Some(v.to_string()),
+        })
+    }
+}
+
+impl FromStr for SkillSpec {
+    type Err = SpecError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl fmt::Display for SkillSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.version {
+            Some(v) => write!(f, "{}@{v}", self.slug),
+            None => write!(f, "{}", self.slug),
+        }
+    }
+}
+
 /// Turn a human name (`Contract Review`) into the slug it publishes as
 /// (`contract-review`).
 ///
@@ -127,6 +188,40 @@ mod tests {
         }
         assert!(SkillSlug::parse(&"a".repeat(MAX_LEN)).is_ok());
         assert!(SkillSlug::parse(&"a".repeat(MAX_LEN + 1)).is_err());
+    }
+
+    #[test]
+    fn a_spec_is_a_slug_with_an_optional_semver_version() {
+        let s = SkillSpec::parse("contract-review").unwrap();
+        assert_eq!((s.slug.as_str(), s.version), ("contract-review", None));
+        let s = SkillSpec::parse("contract-review@1.0.0").unwrap();
+        assert_eq!(s.slug.as_str(), "contract-review");
+        assert_eq!(s.version.as_deref(), Some("1.0.0"));
+        assert_eq!(s.to_string(), "contract-review@1.0.0");
+        // A leading `v` names the same release, and is dropped.
+        let s = SkillSpec::parse("x@v2.1.0-rc.1").unwrap();
+        assert_eq!(s.version.as_deref(), Some("2.1.0-rc.1"));
+        // Dotted slugs keep working: the split is at `@`, not `.`.
+        let s = SkillSpec::parse("v1.2_x@1.2.3").unwrap();
+        assert_eq!(s.slug.as_str(), "v1.2_x");
+    }
+
+    #[test]
+    fn a_bad_spec_is_refused_and_says_which_half_is_wrong() {
+        for (bad, says) in [
+            ("x@", "names no version"),
+            ("x@1.2", "not a SemVer version"),
+            ("x@latest", "not a SemVer version"),
+            ("x@1.0.0@2.0.0", "not a SemVer version"),
+            ("x@../../1.0.0", "not a SemVer version"),
+            ("@1.0.0", "not a valid skill slug"),
+            ("../x@1.0.0", "not a valid skill slug"),
+            ("Upper@1.0.0", "not a valid skill slug"),
+            ("", "not a valid skill slug"),
+        ] {
+            let err = SkillSpec::parse(bad).unwrap_err().to_string();
+            assert!(err.contains(says), "{bad:?}: {err}");
+        }
     }
 
     #[test]
