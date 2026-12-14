@@ -54,7 +54,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        # macOS runners are scarce for this org and PR runs sit queued or get
+        # cancelled, so macOS runs on pushes to main and in release runs only.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04", "windows-2025"]') || fromJSON('["ubuntu-24.04", "macos-15", "windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,15 +141,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # engines.node is >=18: every LTS line from there on Linux, the
-          # newest on macOS and Windows.
-          - { os: ubuntu-24.04, node: 18 }
-          - { os: ubuntu-24.04, node: 20 }
-          - { os: ubuntu-24.04, node: 22 }
-          - { os: ubuntu-24.04, node: 24 }
-          - { os: macos-15, node: 24 }
-          - { os: windows-2025, node: 24 }
+        # engines.node is >=18: every LTS line from there on Linux, the
+        # newest on macOS and Windows. macOS runners are scarce for this org and
+        # PR runs sit queued or get cancelled, so the macOS entry runs on pushes
+        # to main and in release runs only.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"ubuntu-24.04","node":18},{"os":"ubuntu-24.04","node":20},{"os":"ubuntu-24.04","node":22},{"os":"ubuntu-24.04","node":24},{"os":"windows-2025","node":24}]' || '[{"os":"ubuntu-24.04","node":18},{"os":"ubuntu-24.04","node":20},{"os":"ubuntu-24.04","node":22},{"os":"ubuntu-24.04","node":24},{"os":"macos-15","node":24},{"os":"windows-2025","node":24}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
