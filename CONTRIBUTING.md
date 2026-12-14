@@ -137,3 +137,7 @@ New to the project? See the [call for contributors](https://github.com/agentskil
 and the [Open Source Mentorship Programme](https://github.com/agentskillspro/.github/discussions/2).
 Every PR gets a maintainer review, and contributors are credited in the release
 notes.
+
+## Security
+
+Never report a security problem in a public issue, pull request or discussion. Open this repository's **Security** tab and choose **Report a vulnerability** ([direct link](https://github.com/agentskillspro/asp/security/advisories/new)). Only the maintainers can see the report. See [SECURITY.md](SECURITY.md) for scope.
