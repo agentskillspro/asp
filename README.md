@@ -53,6 +53,12 @@ secret is typed into your shell.
 
 ## Install
 
+> **Not published yet.** No release has been cut, so the npm, Cargo and GitHub
+> Releases commands below (and `npx agentskillspro` above) will work once 0.1.0
+> ships ([#15](https://github.com/agentskillspro/asp/issues/15)). Until then,
+> build from source: `cargo install --locked --git https://github.com/agentskillspro/asp`
+> (Rust 1.89 or newer), or `brew install agentskillspro/tap/asp`.
+
 Pick one. Each gives you an `asp` command.
 
 **npm** (Node 18 or newer). Prebuilt binaries for linux-x64 and linux-arm64
