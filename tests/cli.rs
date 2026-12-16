@@ -90,6 +90,84 @@ async fn test_json_with_input_is_one_document_and_says_what_ran() {
 }
 
 #[tokio::test]
+async fn install_and_manage_a_codex_skill() {
+    let api = MockServer::start().await;
+    let storage = MockServer::start().await;
+    cloud_core(&api, json!({"keys": []})).await;
+    let bytes = bundle(&[skill_md("notes")]);
+    serve_skill(
+        &api,
+        &storage,
+        "notes",
+        "1.0.0",
+        bytes.clone(),
+        json!({"sha256": sha256(&bytes)}),
+    )
+    .await;
+
+    let env = Env::with_api(&api.uri());
+    let project = env.work().join(".agents/skills");
+    std::fs::create_dir_all(project.join("handwritten")).unwrap();
+    env.write_config("agent = \"codex\"\n");
+    let asp = |args: &[&str]| {
+        let r = run(env
+            .command(args)
+            .env_remove("CLAUDE_SKILLS_DIR")
+            .output()
+            .unwrap());
+        assert_eq!(r.code, 0, "{args:?}: {r:?}");
+        r.stdout
+    };
+
+    asp(&["install", "notes", "--agent", "codex"]);
+    assert!(project.join("notes/SKILL.md").is_file());
+    let list = one_json_document(&asp(&["list", "--json"]));
+    assert_eq!(list["installed"][0]["slug"], "notes");
+    assert!(asp(&["upgrade", "--agent", "codex"]).contains("up to date"));
+
+    let doctor = one_json_document(&asp(&["doctor", "--json"]));
+    assert_eq!(doctor["installed"], 1);
+    let dirs = doctor["agent_dirs"].as_array().unwrap();
+    let codex = dirs
+        .iter()
+        .find(|d| d["agent"] == "codex" && d["scope"] == "project")
+        .unwrap();
+    assert_eq!(codex["exists"], true);
+    assert_eq!(codex["installed"], 1);
+    for cmd in ["pin", "deps", "unpin", "uninstall"] {
+        asp(&[cmd, "notes", "--agent", "codex"]);
+    }
+    assert!(!project.join("notes").exists());
+}
+
+#[test]
+fn agent_and_directory_precedence() {
+    let env = Env::new();
+    env.write_config("agent = \"gemini\"\n");
+    for name in [".gemini", ".cursor", ".opencode"] {
+        std::fs::create_dir_all(env.work().join(name).join("skills")).unwrap();
+    }
+    let list = |args: &[&str], agent: Option<&str>, keep_dir: bool| {
+        let mut cmd = env.command(&["list", "--json"]);
+        if !keep_dir {
+            cmd.env_remove("CLAUDE_SKILLS_DIR");
+        }
+        if let Some(name) = agent {
+            cmd.env("ASP_AGENT", name);
+        }
+        let r = run(cmd.args(args).output().unwrap());
+        assert_eq!(r.code, 0, "{r:?}");
+        one_json_document(&r.stdout)["dir"].clone()
+    };
+    let flags = ["--agent", "opencode"];
+    assert_eq!(list(&[], None, false), ".gemini/skills");
+    assert_eq!(list(&[], Some("cursor"), false), ".cursor/skills");
+    assert_eq!(list(&flags, Some("cursor"), false), ".opencode/skills");
+    assert_eq!(list(&flags, Some("cursor"), true), json!(env.skills()));
+    assert_eq!(list(&["--dir", "custom"], None, true), "custom");
+}
+
+#[tokio::test]
 async fn upgrade_exits_non_zero_when_an_upgrade_fails() {
     let api = MockServer::start().await;
     let storage = MockServer::start().await;

@@ -39,10 +39,9 @@ pub async fn install(
     core: Option<&str>,
     slug: &SkillSlug,
     version: Option<&str>,
-    dir: Option<&Path>,
+    root: &Path,
     opts: Options,
 ) -> Result<i32> {
-    let root = skills_dir::resolve(dir)?;
     let mut client = Client::resolve(core)?;
     let asp = hint::asp(core);
 
@@ -60,7 +59,7 @@ pub async fn install(
 
     // Everything below happens holding the per-skill lock, so a concurrent
     // install of the same skill waits rather than interleaving.
-    let lock = skills_dir::lock(&root, slug)?;
+    let lock = skills_dir::lock(root, slug)?;
     let target = root.join(slug);
     let source = Source {
         core: client.core_name().to_string(),
@@ -70,7 +69,7 @@ pub async fn install(
     // Refuse to touch a directory that is not ours. Someone's hand-written skill
     // living under the same name is a coincidence we must not resolve by
     // deleting their work.
-    let previous = match skills_dir::occupant(&root, slug) {
+    let previous = match skills_dir::occupant(root, slug) {
         Occupant::Foreign => bail!(
             "{} already exists and was not installed by asp.\n\
              Refusing to overwrite it. Move it aside, or install elsewhere with --dir.",
@@ -134,7 +133,7 @@ pub async fn install(
             .map(|s| s.version)
             .unwrap_or_else(|_| "unknown".to_string());
         let files = client.kungfu_fetch(slug, &version, &LIMITS).await?;
-        let staged = skills_dir::staging(&lock, &root, slug)?;
+        let staged = skills_dir::staging(&lock, root, slug)?;
         for (rel, body) in &files {
             let dest = rel.under(staged.path());
             if let Some(parent) = dest.parent() {
@@ -149,7 +148,7 @@ pub async fn install(
         }
         return finish(
             &lock,
-            &root,
+            root,
             slug,
             staged,
             Installed {
@@ -281,12 +280,12 @@ pub async fn install(
         );
     }
 
-    let staged = skills_dir::staging(&lock, &root, slug)?;
+    let staged = skills_dir::staging(&lock, root, slug)?;
     bundle::unpack(&bytes, staged.path(), &LIMITS)
         .with_context(|| format!("`{slug}`'s bundle was refused; nothing was installed"))?;
     finish(
         &lock,
-        &root,
+        root,
         slug,
         staged,
         Installed {
@@ -372,7 +371,7 @@ fn finish(
 /// installed. A skill bought on the website is entitled but absent here until
 /// somebody installs it, and that gap is exactly what people come to the CLI to
 /// close.
-pub async fn purchased(core: Option<&str>, json: bool) -> Result<()> {
+pub async fn purchased(core: Option<&str>, target: &skills_dir::Target, json: bool) -> Result<()> {
     let mut client = Client::resolve(core)?;
     // Purchases are a marketplace concept.
     client.require(crate::core::Capability::Purchase).await?;
@@ -395,11 +394,11 @@ pub async fn purchased(core: Option<&str>, json: bool) -> Result<()> {
         return Ok(());
     }
 
-    let root = skills_dir::resolve(None)?;
+    let root = &target.resolve()?;
     for item in &items {
         let raw = item["slug"].as_str().unwrap_or("?");
         match SkillSlug::parse(raw) {
-            Ok(slug) if skills_dir::installed(&root, &slug).is_some() => println!("  {slug}"),
+            Ok(slug) if skills_dir::installed(root, &slug).is_some() => println!("  {slug}"),
             Ok(slug) => println!(
                 "  {slug}   (not installed — {} install {slug})",
                 hint::asp(core)
@@ -410,13 +409,12 @@ pub async fn purchased(core: Option<&str>, json: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn list(dir: Option<&Path>, json: bool) -> Result<()> {
-    let root = skills_dir::resolve(dir)?;
+pub fn list(root: &Path, json: bool) -> Result<()> {
     let mut found: Vec<Receipt> = Vec::new();
     let mut foreign: Vec<String> = Vec::new();
 
     if root.is_dir() {
-        for entry in std::fs::read_dir(&root).with_context(|| format!("read {}", root.display()))? {
+        for entry in std::fs::read_dir(root).with_context(|| format!("read {}", root.display()))? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().to_string();
             if name.starts_with('.') || !entry.path().is_dir() {
@@ -424,11 +422,11 @@ pub fn list(dir: Option<&Path>, json: bool) -> Result<()> {
             }
             match SkillSlug::parse(&name)
                 .ok()
-                .and_then(|s| skills_dir::installed(&root, &s))
+                .and_then(|s| skills_dir::installed(root, &s))
             {
                 Some(r) => found.push(r),
                 // Listed separately rather than hidden: a user needs to see
-                // everything Claude Code will load, not only what we installed.
+                // everything the agent will load, not only what we installed.
                 None => foreign.push(name),
             }
         }
@@ -463,8 +461,7 @@ pub fn list(dir: Option<&Path>, json: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn uninstall(slug: &SkillSlug, dir: Option<&Path>) -> Result<()> {
-    let root = skills_dir::resolve(dir)?;
+pub fn uninstall(slug: &SkillSlug, root: &Path) -> Result<()> {
     let refuse = |occupant: Occupant| -> Result<()> {
         match occupant {
             Occupant::Nothing => bail!("`{slug}` is not installed"),
@@ -477,10 +474,10 @@ pub fn uninstall(slug: &SkillSlug, dir: Option<&Path>) -> Result<()> {
     };
     // Checked before taking the lock (which creates the directory), and again
     // after, in case another process changed it in between.
-    refuse(skills_dir::occupant(&root, slug))?;
-    let lock = skills_dir::lock(&root, slug)?;
-    refuse(skills_dir::occupant(&root, slug))?;
-    skills_dir::remove(&lock, &root, slug)?;
+    refuse(skills_dir::occupant(root, slug))?;
+    let lock = skills_dir::lock(root, slug)?;
+    refuse(skills_dir::occupant(root, slug))?;
+    skills_dir::remove(&lock, root, slug)?;
     println!("Removed `{slug}`.");
     Ok(())
 }

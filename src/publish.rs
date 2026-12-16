@@ -40,7 +40,10 @@ pub async fn buy(
     if !client.is_authenticated() {
         bail!("buying needs an account — run `{asp} login` first");
     }
-    let then_install = || install::install(core, slug, None, None, install::Options::default());
+    let then_install = || async {
+        let root = crate::skills_dir::Target::default().resolve()?;
+        install::install(core, slug, None, &root, install::Options::default()).await
+    };
 
     let skill = client.skill(slug).await?;
     if skill.price_cents == 0 {

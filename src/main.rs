@@ -48,8 +48,8 @@ use crate::slug::{SkillSlug, SkillSpec};
     version,
     about = "Install, verify and buy Agent Skills.",
     long_about = "Install, verify and buy Agent Skills from the AgentSkillsPro \
-                  marketplace.\n\nSkills install into ~/.claude/skills/ (or ./.claude/skills \
-                  when that exists), which is where Claude Code loads them from."
+                  marketplace.\n\nSkills install into Claude Code's directory by default. \
+                  Use --agent to select another agent or --dir for a custom path."
 )]
 struct Cli {
     /// Which backend to talk to — a profile from `asp core list`.
@@ -143,9 +143,8 @@ enum Commands {
         /// The skill, e.g. `release-notes` or `release-notes@1.0.0`.
         #[arg(value_name = "SLUG[@VERSION]")]
         spec: SkillSpec,
-        /// Install somewhere other than the default skills directory.
-        #[arg(long)]
-        dir: Option<PathBuf>,
+        #[command(flatten)]
+        target: skills_dir::Target,
         /// Reinstall even if this version is already present.
         #[arg(long)]
         force: bool,
@@ -160,16 +159,16 @@ enum Commands {
         /// are entitled but not installed here yet.
         #[arg(long)]
         purchased: bool,
-        #[arg(long)]
-        dir: Option<PathBuf>,
+        #[command(flatten)]
+        target: skills_dir::Target,
         #[arg(long)]
         json: bool,
     },
     /// Remove an installed skill.
     Uninstall {
         slug: SkillSlug,
-        #[arg(long)]
-        dir: Option<PathBuf>,
+        #[command(flatten)]
+        target: skills_dir::Target,
     },
     /// Run a skill. Needs a core that executes — a self-hosted kungfu server.
     Run {
@@ -187,20 +186,20 @@ enum Commands {
     /// Hold a skill at its installed version; `upgrade` skips it.
     Pin {
         slug: SkillSlug,
-        #[arg(long)]
-        dir: Option<PathBuf>,
+        #[command(flatten)]
+        target: skills_dir::Target,
     },
     /// Release a pin.
     Unpin {
         slug: SkillSlug,
-        #[arg(long)]
-        dir: Option<PathBuf>,
+        #[command(flatten)]
+        target: skills_dir::Target,
     },
     /// Show what a skill depends on.
     Deps {
         slug: SkillSlug,
-        #[arg(long)]
-        dir: Option<PathBuf>,
+        #[command(flatten)]
+        target: skills_dir::Target,
         #[arg(long)]
         json: bool,
     },
@@ -209,8 +208,8 @@ enum Commands {
     Upgrade {
         /// Upgrade only this skill.
         slug: Option<SkillSlug>,
-        #[arg(long)]
-        dir: Option<PathBuf>,
+        #[command(flatten)]
+        target: skills_dir::Target,
         /// Show what would change without changing it.
         #[arg(long)]
         dry_run: bool,
@@ -357,7 +356,7 @@ async fn run() -> Result<i32> {
         Commands::Show { slug, json } => search::show(core, &slug, json).await.map(|_| 0),
         Commands::Install {
             spec,
-            dir,
+            target,
             force,
             switch_source,
         } => {
@@ -369,35 +368,41 @@ async fn run() -> Result<i32> {
                 core,
                 &spec.slug,
                 spec.version.as_deref(),
-                dir.as_deref(),
+                &target.resolve()?,
                 opts,
             )
             .await
         }
         Commands::List {
             purchased,
-            dir,
+            target,
             json,
         } => {
             if purchased {
-                install::purchased(core, json).await.map(|_| 0)
+                install::purchased(core, &target, json).await.map(|_| 0)
             } else {
-                install::list(dir.as_deref(), json).map(|_| 0)
+                install::list(&target.resolve()?, json).map(|_| 0)
             }
         }
-        Commands::Uninstall { slug, dir } => install::uninstall(&slug, dir.as_deref()).map(|_| 0),
+        Commands::Uninstall { slug, target } => {
+            install::uninstall(&slug, &target.resolve()?).map(|_| 0)
+        }
         Commands::Run {
             skill,
             input,
             input_file,
             json,
         } => exec::run(core, &skill, input.as_deref(), input_file.as_deref(), json).await,
-        Commands::Pin { slug, dir } => pins::pin(&slug, dir.as_deref(), true).map(|_| 0),
-        Commands::Unpin { slug, dir } => pins::pin(&slug, dir.as_deref(), false).map(|_| 0),
-        Commands::Deps { slug, dir, json } => pins::deps(&slug, dir.as_deref(), json).map(|_| 0),
-        Commands::Upgrade { slug, dir, dry_run } => {
-            pins::upgrade(core, slug.as_ref(), dir.as_deref(), dry_run).await
+        Commands::Pin { slug, target } => pins::pin(&slug, &target.resolve()?, true).map(|_| 0),
+        Commands::Unpin { slug, target } => pins::pin(&slug, &target.resolve()?, false).map(|_| 0),
+        Commands::Deps { slug, target, json } => {
+            pins::deps(&slug, &target.resolve()?, json).map(|_| 0)
         }
+        Commands::Upgrade {
+            slug,
+            target,
+            dry_run,
+        } => pins::upgrade(core, slug.as_ref(), &target.resolve()?, dry_run).await,
         Commands::Buy {
             slug,
             crypto,

@@ -87,7 +87,7 @@ fn resolve_skill_arg(path: &Path) -> Result<PathBuf> {
         .filter(|_| path.components().count() == 1)
         .and_then(|s| SkillSlug::parse(s).ok())
     {
-        if let Ok(root) = skills_dir::resolve(None) {
+        if let Ok(root) = skills_dir::Target::default().resolve() {
             if skills_dir::installed(&root, &slug).is_some() {
                 return Ok(root.join(slug.as_str()));
             }
@@ -179,28 +179,25 @@ pub fn package(path: &Path, output: Option<&Path>, list: bool) -> Result<()> {
 ///
 /// The command to run before asking anyone for help: it distinguishes "the
 /// server is down", "I am pointed at the wrong core" and "my skills are
-/// installing somewhere Claude Code does not read", which otherwise all present
+/// installing somewhere my agent does not read", which otherwise all present
 /// as "it doesn't work". Always contacts the core (no cached answer), and exits
 /// 1 when anything it checked is unhealthy.
 pub async fn doctor(core: Option<&str>, json: bool) -> Result<i32> {
     let mut problems: Vec<String> = Vec::new();
 
-    let skills = match skills_dir::resolve(None) {
+    let skills = match skills_dir::Target::default().resolve() {
         Ok(d) => Some(d),
         Err(e) => {
             problems.push(format!("{e:#}"));
             None
         }
     };
+    let directories = skills_dir::directories();
     let installed = skills
-        .as_ref()
-        .filter(|d| d.is_dir())
-        .and_then(|d| std::fs::read_dir(d).ok())
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-                .filter(|e| e.path().is_dir())
-                .count()
+        .as_deref()
+        .and_then(|path| match directories.iter().find(|d| d.path == path) {
+            Some(dir) => dir.installed,
+            None => skills_dir::count_installed(path),
         })
         .unwrap_or(0);
 
@@ -246,6 +243,7 @@ pub async fn doctor(core: Option<&str>, json: bool) -> Result<i32> {
                 "config": config_path,
                 "skills_dir": skills,
                 "installed": installed,
+                "agent_dirs": directories,
                 "core": { "name": core_name, "url": core_url,
                           "reachable": reachable, "signed_in": signed_in,
                           "capabilities": caps },
@@ -260,6 +258,19 @@ pub async fn doctor(core: Option<&str>, json: bool) -> Result<i32> {
     match &skills {
         Some(d) => println!("skills dir   {}  ({installed} installed)", d.display()),
         None => println!("skills dir   could not be resolved — set CLAUDE_SKILLS_DIR"),
+    }
+    for dir in directories {
+        let status = match (dir.exists, dir.installed) {
+            (_, Some(n)) => format!("{n} installed"),
+            (true, None) => "unreadable".to_string(),
+            (false, None) => "missing".to_string(),
+        };
+        println!(
+            "  {} {}  {}  ({status})",
+            dir.agent.name(),
+            dir.scope,
+            dir.path.display()
+        );
     }
     if let Some(p) = &config_path {
         println!("config       {}", p.display());

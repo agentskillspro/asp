@@ -1,21 +1,8 @@
 //! Where skills go, and how they get there without ever being half-installed.
 //!
-//! The single most important decision in this CLI. A skill installed anywhere
-//! Claude Code does not read is a skill that silently does nothing, and the user
-//! has no way to tell the difference between "installed" and "working".
-//!
-//! Resolution order, highest priority first:
-//!
-//! 1. `--dir`, when passed explicitly.
-//! 2. `CLAUDE_SKILLS_DIR`, for CI and for people with unusual layouts.
-//! 3. `./.claude/skills` — **if the directory already exists**. Project-local
-//!    skills belong to the repo, and installing into the repo you are standing in
-//!    is almost always what you meant. Existence is the signal, because creating
-//!    it speculatively would litter every directory you ever run this in.
-//! 4. `~/.claude/skills` — the default.
-//!
-//! This mirrors Claude Code's own precedence, which is the point: the CLI must
-//! not invent a location and then have to explain it.
+//! An explicit directory or CLAUDE_SKILLS_DIR overrides agent selection.
+//! Prefer an existing project directory, otherwise use the agent's user
+//! directory. Never create a project directory just because asp ran there.
 //!
 //! # Replacing a skill
 //!
@@ -36,6 +23,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 use crate::slug::SkillSlug;
@@ -87,23 +75,130 @@ pub struct Receipt {
     pub source: Source,
 }
 
-/// Resolve the directory skills are installed into.
-pub fn resolve(explicit: Option<&Path>) -> Result<PathBuf> {
-    if let Some(dir) = explicit {
-        return Ok(dir.to_path_buf());
+#[derive(Debug, Clone, Copy, Default, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Agent {
+    #[default]
+    Claude,
+    Codex,
+    Opencode,
+    Gemini,
+    Cursor,
+}
+
+impl Agent {
+    // Project and user paths relative to the working directory and home.
+    fn paths(self) -> (&'static str, &'static str) {
+        match self {
+            // https://code.claude.com/docs/en/skills
+            Self::Claude => (".claude/skills", ".claude/skills"),
+            // https://developers.openai.com/codex/skills/
+            Self::Codex => (".agents/skills", ".agents/skills"),
+            // https://opencode.ai/docs/skills/
+            Self::Opencode => (".opencode/skills", ".config/opencode/skills"),
+            // https://geminicli.com/docs/cli/skills/
+            Self::Gemini => (".gemini/skills", ".gemini/skills"),
+            // https://cursor.com/docs/context/skills
+            Self::Cursor => (".cursor/skills", ".cursor/skills"),
+        }
     }
-    if let Some(env) = std::env::var_os("CLAUDE_SKILLS_DIR").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(env));
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::Codex => "Codex",
+            Self::Opencode => "OpenCode",
+            Self::Gemini => "Gemini",
+            Self::Cursor => "Cursor",
+        }
     }
-    let project = PathBuf::from(".claude/skills");
-    if project.is_dir() {
-        return Ok(project);
+
+    fn resolve_in(self, cwd: &Path, home: Option<&Path>) -> Result<PathBuf> {
+        let (project, user) = self.paths();
+        let local = cwd.join(project);
+        if local.is_dir() {
+            return Ok(local);
+        }
+        Ok(home
+            .context("cannot find a home directory. Pass --dir or set CLAUDE_SKILLS_DIR")?
+            .join(user))
     }
-    let home = dirs::home_dir().context(
-        "cannot find a home directory. Pass --dir, or set CLAUDE_SKILLS_DIR, to say \
-         where skills should be installed.",
-    )?;
-    Ok(home.join(".claude").join("skills"))
+}
+
+#[derive(clap::Args, Default)]
+pub struct Target {
+    /// Override the skills directory for this command.
+    #[arg(long)]
+    dir: Option<PathBuf>,
+    /// Select a skills directory by agent (overrides ASP_AGENT and config).
+    #[arg(long, value_enum)]
+    agent: Option<Agent>,
+}
+
+impl Target {
+    pub fn resolve(&self) -> Result<PathBuf> {
+        if let Some(dir) = &self.dir {
+            return Ok(dir.clone());
+        }
+        if let Some(env) = std::env::var_os("CLAUDE_SKILLS_DIR").filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(env));
+        }
+        let agent = if let Some(agent) = self.agent {
+            agent
+        } else if let Some(name) = std::env::var_os("ASP_AGENT").filter(|v| !v.is_empty()) {
+            Agent::from_str(&name.to_string_lossy(), false)
+                .map_err(|e| anyhow::anyhow!("ASP_AGENT: {e}"))?
+        } else {
+            crate::config::load()?.agent.unwrap_or_default()
+        };
+        agent.resolve_in(Path::new(""), dirs::home_dir().as_deref())
+    }
+}
+
+#[derive(Serialize)]
+pub struct Directory {
+    pub agent: Agent,
+    pub scope: &'static str,
+    pub path: PathBuf,
+    pub exists: bool,
+    pub installed: Option<usize>,
+}
+
+pub fn count_installed(root: &Path) -> Option<usize> {
+    let mut count = 0;
+    for entry in std::fs::read_dir(root).ok()? {
+        let name = entry.ok()?.file_name();
+        if let Ok(slug) = SkillSlug::parse(&name.to_string_lossy()) {
+            if installed(root, &slug).is_some() {
+                count += 1;
+            }
+        }
+    }
+    Some(count)
+}
+
+pub fn directories() -> Vec<Directory> {
+    let home = dirs::home_dir();
+    let mut result = Vec::new();
+    for &agent in Agent::value_variants() {
+        let (project, user) = agent.paths();
+        let paths = [
+            ("project", Some(PathBuf::from(project))),
+            ("user", home.as_ref().map(|h| h.join(user))),
+        ];
+        for (scope, path) in paths {
+            if let Some(path) = path {
+                result.push(Directory {
+                    agent,
+                    scope,
+                    exists: path.is_dir(),
+                    installed: count_installed(&path),
+                    path,
+                });
+            }
+        }
+    }
+    result
 }
 
 /// Read the receipt in `dir`, if there is a well-formed one. The receipt must
@@ -345,9 +440,42 @@ mod tests {
     }
 
     #[test]
+    fn project_and_user_paths_for_each_agent() {
+        for (agent, project, user) in [
+            (Agent::Claude, ".claude/skills", ".claude/skills"),
+            (Agent::Codex, ".agents/skills", ".agents/skills"),
+            (
+                Agent::Opencode,
+                ".opencode/skills",
+                ".config/opencode/skills",
+            ),
+            (Agent::Gemini, ".gemini/skills", ".gemini/skills"),
+            (Agent::Cursor, ".cursor/skills", ".cursor/skills"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let cwd = tmp.path().join("repo");
+            let home = tmp.path().join("home");
+            assert_eq!(
+                agent.resolve_in(&cwd, Some(&home)).unwrap(),
+                home.join(user)
+            );
+            std::fs::create_dir_all(cwd.join(project)).unwrap();
+            assert_eq!(agent.resolve_in(&cwd, None).unwrap(), cwd.join(project));
+        }
+    }
+
+    #[test]
     fn explicit_dir_wins_over_everything() {
         let p = PathBuf::from("/tmp/somewhere");
-        assert_eq!(resolve(Some(&p)).unwrap(), p);
+        assert_eq!(
+            Target {
+                dir: Some(p.clone()),
+                agent: Some(Agent::Cursor)
+            }
+            .resolve()
+            .unwrap(),
+            p
+        );
     }
 
     #[test]
