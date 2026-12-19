@@ -12,6 +12,9 @@ or GitHub Releases before it.
 
 ### Added
 
+- Select local skill directories with `--agent`, `ASP_AGENT` or `agent` in
+  config.toml. `asp doctor` reports installs per agent.
+
 - `asp`, the AgentSkillsPro CLI: `search`, `show`, `install`, `list`,
   `uninstall`, `upgrade`, `pin`/`unpin`, `deps`, `buy`, `login`/`logout`/
   `whoami`, `new`, `verify`, `scan`, `package`, `test`, `publish`, `run`,

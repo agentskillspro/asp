@@ -15,11 +15,10 @@ use crate::skills_dir::{self, Occupant, Receipt};
 use crate::slug::SkillSlug;
 
 /// Hold a skill at its installed version.
-pub fn pin(slug: &SkillSlug, dir: Option<&Path>, pinned: bool) -> Result<()> {
-    let root = skills_dir::resolve(dir)?;
+pub fn pin(slug: &SkillSlug, root: &Path, pinned: bool) -> Result<()> {
     let target = root.join(slug);
     let check = || -> Result<Receipt> {
-        match skills_dir::occupant(&root, slug) {
+        match skills_dir::occupant(root, slug) {
             Occupant::Nothing => bail!("`{slug}` is not installed"),
             Occupant::Foreign => bail!(
                 "{} was not installed by asp, so there is no version to pin",
@@ -29,7 +28,7 @@ pub fn pin(slug: &SkillSlug, dir: Option<&Path>, pinned: bool) -> Result<()> {
         }
     };
     check()?;
-    let _lock = skills_dir::lock(&root, slug)?;
+    let _lock = skills_dir::lock(root, slug)?;
     let mut receipt = check()?;
 
     if receipt.pinned == pinned {
@@ -58,10 +57,9 @@ pub fn pin(slug: &SkillSlug, dir: Option<&Path>, pinned: bool) -> Result<()> {
 /// Two kinds, kept apart because the fix differs: `skill:` entries are other
 /// skills to install, `python:` and `system:` entries are things that must exist
 /// on the machine before the skill's scripts will run.
-pub fn deps(slug: &SkillSlug, dir: Option<&Path>, json: bool) -> Result<()> {
-    let root = skills_dir::resolve(dir)?;
+pub fn deps(slug: &SkillSlug, root: &Path, json: bool) -> Result<()> {
     let target = root.join(slug);
-    let receipt = match skills_dir::occupant(&root, slug) {
+    let receipt = match skills_dir::occupant(root, slug) {
         Occupant::Nothing => bail!("`{slug}` is not installed"),
         Occupant::Foreign => None,
         Occupant::Ours(r) => Some(*r),
@@ -79,7 +77,7 @@ pub fn deps(slug: &SkillSlug, dir: Option<&Path>, json: bool) -> Result<()> {
     let runtime: Vec<&String> = all.iter().filter(|d| !d.starts_with("skill:")).collect();
     let missing: Vec<&SkillSlug> = skills
         .iter()
-        .filter(|s| skills_dir::installed(&root, s).is_none())
+        .filter(|s| skills_dir::installed(root, s).is_none())
         .collect();
     // Install from where this skill came from: its dependencies live in the
     // same catalogue.
@@ -142,29 +140,28 @@ pub fn deps(slug: &SkillSlug, dir: Option<&Path>, json: bool) -> Result<()> {
 pub async fn upgrade(
     core: Option<&str>,
     only: Option<&SkillSlug>,
-    dir: Option<&Path>,
+    root: &Path,
     dry_run: bool,
 ) -> Result<i32> {
-    let root = skills_dir::resolve(dir)?;
     let cores = crate::config::load()?.cores();
     // One client per core, built on first use. Each skill is checked against
     // the core its receipt says it came from.
     let mut clients: std::collections::HashMap<String, Client> = std::collections::HashMap::new();
 
     let installed: Vec<(SkillSlug, Receipt)> = match only {
-        Some(slug) => match skills_dir::installed(&root, slug) {
+        Some(slug) => match skills_dir::installed(root, slug) {
             Some(r) => vec![(slug.clone(), r)],
             None => bail!("`{slug}` is not installed by asp in {}", root.display()),
         },
         None => {
             let mut v = Vec::new();
             if root.is_dir() {
-                for entry in std::fs::read_dir(&root)? {
+                for entry in std::fs::read_dir(root)? {
                     let name = entry?.file_name().to_string_lossy().to_string();
                     let Ok(slug) = SkillSlug::parse(&name) else {
                         continue;
                     };
-                    if let Some(r) = skills_dir::installed(&root, &slug) {
+                    if let Some(r) = skills_dir::installed(root, &slug) {
                         v.push((slug, r));
                     }
                 }
@@ -268,7 +265,7 @@ pub async fn upgrade(
             force: true,
             switch_source: false,
         };
-        match install::install(Some(from), &slug, None, dir, opts).await {
+        match install::install(Some(from), &slug, None, root, opts).await {
             Ok(0) => upgraded += 1,
             Ok(code) => {
                 println!("    failed (exit {code})");
@@ -389,14 +386,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         install_fake(tmp.path(), "a", "1.0.0", false);
 
-        pin(&s("a"), Some(tmp.path()), true).unwrap();
+        pin(&s("a"), tmp.path(), true).unwrap();
         assert!(
             skills_dir::read_receipt(&tmp.path().join("a"))
                 .unwrap()
                 .pinned
         );
 
-        pin(&s("a"), Some(tmp.path()), false).unwrap();
+        pin(&s("a"), tmp.path(), false).unwrap();
         assert!(
             !skills_dir::read_receipt(&tmp.path().join("a"))
                 .unwrap()
@@ -410,7 +407,7 @@ mod tests {
         // it at and no business writing into it.
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("mine")).unwrap();
-        assert!(pin(&s("mine"), Some(tmp.path()), true).is_err());
+        assert!(pin(&s("mine"), tmp.path(), true).is_err());
     }
 
     #[test]
@@ -425,7 +422,7 @@ mod tests {
         .unwrap();
         // Exercised through the JSON path; the scan it reports from is what
         // matters, and that is asserted directly.
-        deps(&s("a"), Some(tmp.path()), true).unwrap();
+        deps(&s("a"), tmp.path(), true).unwrap();
         let all = crate::depscan::scan(&tmp.path().join("a"));
         assert_eq!(all, ["skill:absent", "skill:present"]);
         assert!(skills_dir::installed(tmp.path(), &s("present")).is_some());

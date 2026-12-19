@@ -139,7 +139,7 @@ asp test [path] [--input JSON]     what the model sees; with --input, run the
 asp login / logout / whoami        sign in (device code, or --with-key for CI)
 asp search <query>                 search
 asp show <slug>                    version, price, quality, description
-asp install <slug>[@<version>]     verify and install into ~/.claude/skills/;
+asp install <slug>[@<version>]     verify and install into the selected skills directory,
                                    with @<version>, that release, pinned
 asp list [--purchased]             what is installed, or what you have bought
 asp uninstall <slug>               remove a skill asp installed
@@ -163,10 +163,24 @@ Read commands take `--json`, so `asp` is usable from scripts.
 
 ## Where skills go
 
-`~/.claude/skills/<slug>/`, which is where Claude Code reads them from. If
-`./.claude/skills` exists in the directory you are standing in, that wins, so a
-skill installed inside a repo belongs to that repo. Override with `--dir` or
-`CLAUDE_SKILLS_DIR`.
+Use `asp install release-notes --agent codex` to target Codex. To use the
+same directory for later commands such as `asp list` and `asp upgrade`,
+set `ASP_AGENT=codex` or add `agent = "codex"` at the top of `config.toml`.
+
+`--agent` overrides `ASP_AGENT`, then the config default (Claude if unset).
+An existing project directory wins over the user directory. An explicit
+`--dir` overrides everything, followed by `CLAUDE_SKILLS_DIR` for any agent.
+
+| Agent | Project | User |
+| --- | --- | --- |
+| `claude` | `.claude/skills` | `~/.claude/skills` |
+| `codex` | `.agents/skills` | `~/.agents/skills` |
+| `opencode` | `.opencode/skills` | `~/.config/opencode/skills` |
+| `gemini` | `.gemini/skills` | `~/.gemini/skills` |
+| `cursor` | `.cursor/skills` | `~/.cursor/skills` |
+
+Run `asp doctor` to see which directories exist and how many skills have
+a matching asp receipt in each. Other agents may also read `.agents/skills`.
 
 Every install leaves a `.agentskillspro.json` receipt beside the skill, recording
 the version, the core and server it came from, and the key that signed it. `asp`
@@ -288,7 +302,8 @@ its credential and asks you to sign in again.
 | `ASP_API_KEY` | Key for `asp login` to use instead of the browser flow (same as `--with-key`). |
 | `ASP_CORE` | Which backend to use, same as `--core`. |
 | `ASP_CONFIG_DIR` | Use this directory for `config.toml` instead of the platform default. |
-| `CLAUDE_SKILLS_DIR` | Where skills install. |
+| `ASP_AGENT` | Default agent for local skills. |
+| `CLAUDE_SKILLS_DIR` | Override the skills directory for all agents. |
 
 ## Cores: cloud or self-hosted
 

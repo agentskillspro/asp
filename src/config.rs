@@ -37,6 +37,9 @@ pub const DEFAULT_API_URL: &str = "https://api.agentskillspro.com";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Config {
+    /// Default target for commands that work with local skills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<crate::skills_dir::Agent>,
     /// Configured backends. See `core.rs`.
     #[serde(default, flatten)]
     pub cores: crate::core::Cores,

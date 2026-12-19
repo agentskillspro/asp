@@ -96,6 +96,7 @@ impl Env {
             .env("ASP_CONFIG_DIR", self.root().join("config/agentskillspro"))
             .env("CLAUDE_SKILLS_DIR", self.skills())
             .env_remove("ASP_CORE")
+            .env_remove("ASP_AGENT")
             .env_remove("ASP_API_KEY")
             .env_remove("ASP_API_URL");
         if let Some(u) = &self.api_url {
