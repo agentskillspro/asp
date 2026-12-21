@@ -107,10 +107,12 @@ git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0
 The tag starts [`release.yml`](.github/workflows/release.yml). It refuses a tag
 that is not `v<SemVer>` or does not match the versions in the repository, runs
 CI on the tagged commit, builds every binary on a runner that executes it and
-checks it reports the version, then creates the GitHub release (archives,
-`.sha256` files, build-provenance attestations) and publishes to crates.io and
-npm. A version with a pre-release suffix (`v0.2.0-rc.1`) gets a GitHub
-pre-release only. To retry a release, re-run its failed jobs, or dispatch the
+checks it reports the version, then creates the GitHub release (the version's
+`CHANGELOG.md` section followed by GitHub's generated notes, archives, `.sha256`
+files, build-provenance attestations) and publishes to crates.io and npm. The
+release stops before anything is built if `CHANGELOG.md` has no `## [X.Y.Z]`
+heading for the version. A version with a pre-release suffix (`v0.2.0-rc.1`)
+gets a GitHub pre-release only. To retry a release, re-run its failed jobs, or dispatch the
 workflow with the existing tag; versions already on crates.io or npm are
 skipped. The `NPM_TOKEN` and `CARGO_REGISTRY_TOKEN` secrets belong in the
 `release` environment.
