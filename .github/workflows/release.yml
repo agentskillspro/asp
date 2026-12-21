@@ -104,6 +104,15 @@ jobs:
           } >>"$GITHUB_OUTPUT"
           echo "Releasing asp $version ($TAG) from $commit; prerelease: $prerelease" >>"$GITHUB_STEP_SUMMARY"
 
+      # The GitHub release notes are this version's CHANGELOG.md section;
+      # check it exists before anything is built or published.
+      - name: Check CHANGELOG.md has a section for this version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          grep -qF "## [$VERSION]" CHANGELOG.md || {
+            echo "::error::CHANGELOG.md has no '## [$VERSION]' section"; exit 1; }
+
   test:
     name: CI on the release commit
     needs: prepare
@@ -341,6 +350,29 @@ jobs:
             dist/asp-*.tar.gz
             dist/asp-*.zip
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          path: src
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          awk -v v="$VERSION" '
+            /^## \[/ { if (found) exit; if (index($0, "[" v "]")) { found=1; next } }
+            found && /^\[[^]]+\]: / { exit }
+            found { print }
+          ' src/CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::CHANGELOG.md has no '## [$VERSION]' section"
+            exit 1
+          fi
+
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -349,7 +381,8 @@ jobs:
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
-          flags=(--verify-tag --title "$TAG" --generate-notes)
+          # The CHANGELOG.md section, followed by GitHub's generated notes.
+          flags=(--verify-tag --title "$TAG" --notes-file notes.md --generate-notes)
           if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
           gh release create "$TAG" "${flags[@]}" dist/*
 
