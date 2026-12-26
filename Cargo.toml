@@ -29,7 +29,7 @@ path = "src/main.rs"
 anyhow    = "1"
 # Bundle signatures: standard base64 Ed25519 keys and signatures, exactly as the
 # API's `asp-sign` crate produces them.
-base64    = "0.22"
+base64    = "0.23"
 clap      = { version = "4", features = ["derive", "env"] }
 dirs      = "5"
 terminal_size = "0.4"
